@@ -3,7 +3,7 @@
 const mailFolders={inbox:'Inbox',drafts:'Drafts',outbox:'Outbox',sent:'Sent',archive:'Archive',spam:'Spam',trash:'Trash',settings:'Mail settings',organize:'Mail tools'};
 const mailGlyph={inbox:'inbox',drafts:'chat',outbox:'clock',sent:'check',archive:'apps',spam:'privacy',trash:'dots',settings:'code',organize:'apps'};
 let mail, supportWrite=null;
-function resetMail(){mail={folder:'inbox',rows:[],domains:[],boxes:[],aliases:[],q:'',box:'',offset:0,more:false,detail:null,busy:true,error:'',listed:0,opened:0,settingsRun:0,selected:new Set(),thread:null,threadRun:0,labelId:'',tools:{},toolErrors:{},storage:null,bulkBusy:false,bulkNote:''}}
+function resetMail(){mail={folder:'inbox',rows:[],domains:[],boxes:[],aliases:[],q:'',box:'',offset:0,more:false,detail:null,busy:true,error:'',listed:0,opened:0,settingsRun:0,selected:new Set(),thread:null,threadRun:0,labelId:'',tools:{},toolErrors:{},storage:undefined,storageRequest:null,bulkBusy:false,bulkNote:''}}
 function mailPath(path=''){return ws(pid)+'/mail'+path}
 function mh(folder){return dest(pid,'mail/'+folder)}
 const opt=(v,text,sel=false)=>'<option value="'+esc(v)+'" '+(sel?'selected':'')+'>'+esc(text)+'</option>';
@@ -72,7 +72,7 @@ function mailReader(){const m=mail.detail,queue=mail.folder==='outbox';if(!m)ret
  const back='<div class="reader-toolbar"><button class="iconbtn mobile-back" data-act="back" aria-label="Back to messages">'+icon('back')+'</button><span class="trail">Mail <span>/</span> '+esc(queue?mailFolders.outbox:mailFolders[m.folder]||m.folder)+'</span></div>';
  if(queue)return '<section class="reader">'+back+'<div class="letter"><div class="kicker">OUTBOUND SUBMISSION</div><h2>'+esc(queueLabel(m.status))+'</h2><p>Local capture or loopback SMTP only. This is not proof of internet delivery.</p><dl class="mail-meta">'+[['Submission',m.id],['Last update',safeTime(m.updated)],['Attempts',m.attempts],['Transport',m.transport||'Not yet assigned'],['Last error',m.last_error||'None']].map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl>'+(['queued','retry'].includes(m.status)?mbtn('cancel-send','Cancel queued submission'):'')+'</div></section>';
  const path=API+mailPath('/messages/'+enc(m.id)),dir=m.direction;
- return '<section class="reader">'+back+'<div class="letter"><div class="kicker">'+esc(dir==='inbound'?'RECEIVED MAIL · SENDER UNVERIFIED':dir==='draft'?'SAVED DRAFT':'LOCAL SENT COPY')+'</div><h2>'+esc(m.subject||'(No subject)')+'</h2><div class="author"><span class="avatar inbox">'+icon('logo',16)+'</span><span><b>'+esc(m.from_addr||'Unknown sender')+'</b><small>Mailbox: '+esc(m.mailbox)+'</small></span>'+(m.from_addr?'<button type="button" class="button plain small mail-copy-sender" data-mail-act="copy-sender" aria-label="Copy sender address">Copy address</button>':'')+'</div><dl class="mail-meta">'+[['To',m.to],['Cc',m.cc],['Bcc',dir==='inbound'?[]:m.bcc]].filter(([,v])=>v?.length).map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v.join(', '))+'</dd>').join('')+'</dl><p class="mail-body">'+esc(m.text||'No plain-text body.')+'</p>'+attachmentCards(m,path)+threadPanel(m)+'<div class="mail-actions">'+(dir==='draft'&&m.folder==='drafts'?mbtn('edit-draft','Edit draft')+mbtn('send-draft','Queue draft',true):dir!=='draft'&&mail.boxes.some(b=>b.address===m.mailbox)?mbtn('reply-mail','Reply',true)+mbtn('reply-all','Reply all')+mbtn('forward','Forward'):'')+mbtn('flag',m.starred?'Unstar':'Star')+mbtn('read',m.is_read?'Mark unread':'Mark read')+mbtn('move',m.folder==='archive'?'Restore to original folder':'Archive')+(m.folder==='trash'?mbtn('restore','Restore from trash'):mbtn('trash','Move to trash'))+(m.folder!=='spam'?mbtn('spam','Move to spam'):'')+(m.raw_download_allowed===false?'<span class="mail-note">Original download blocked by file policy.</span>':'<a class="button plain small" download href="'+path+'/raw">Download .eml</a>')+'</div>'+(dir==='inbound'?'<form id="mail-ticket" class="mail-card"><h3>Copy to Support Desk</h3><p>Copy the text as an internal ticket. Attachments stay in Mail. This does not reply to the sender.</p><label>Support space<select name="space">'+['general','apps','billing','privacy','bugs'].map(k=>opt(k,label(k))).join('')+'</select></label><button class="button plain small">Create support ticket</button><p class="form-err" role="alert"></p></form>':'')+'</div></section>'
+ return '<section class="reader">'+back+'<div class="letter"><div class="kicker">'+esc(dir==='inbound'?'RECEIVED MAIL · SENDER UNVERIFIED':dir==='draft'?'SAVED DRAFT':'LOCAL SENT COPY')+'</div><h2>'+esc(m.subject||'(No subject)')+'</h2><div class="author mail-author"><span class="avatar inbox">'+icon('logo',16)+'</span><span><b>'+esc(m.from_addr||'Unknown sender')+'</b><small>Mailbox: '+esc(m.mailbox)+'</small></span>'+(m.from_addr?'<button type="button" class="button plain small mail-copy-sender" data-mail-act="copy-sender" aria-label="Copy sender address">Copy address</button>':'')+'</div><dl class="mail-meta">'+[['To',m.to],['Cc',m.cc],['Bcc',dir==='inbound'?[]:m.bcc]].filter(([,v])=>v?.length).map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v.join(', '))+'</dd>').join('')+'</dl><p class="mail-body">'+esc(m.text||'No plain-text body.')+'</p>'+attachmentCards(m,path)+threadPanel(m)+'<div class="mail-actions">'+(dir==='draft'&&m.folder==='drafts'?mbtn('edit-draft','Edit draft')+mbtn('send-draft','Queue draft',true):dir!=='draft'&&mail.boxes.some(b=>b.address===m.mailbox)?mbtn('reply-mail','Reply',true)+mbtn('reply-all','Reply all')+mbtn('forward','Forward'):'')+mbtn('flag',m.starred?'Unstar':'Star')+mbtn('read',m.is_read?'Mark unread':'Mark read')+mbtn('move',m.folder==='archive'?'Restore to original folder':'Archive')+(m.folder==='trash'?mbtn('restore','Restore from trash'):mbtn('trash','Move to trash'))+(m.folder!=='spam'?mbtn('spam','Move to spam'):'')+(m.raw_download_allowed===false?'<span class="mail-note">Original download blocked by file policy.</span>':'<a class="button plain small" download href="'+path+'/raw">Download .eml</a>')+'</div>'+(dir==='inbound'?'<form id="mail-ticket" class="mail-card"><h3>Copy to Support Desk</h3><p>Copy the text as an internal ticket. Attachments stay in Mail. This does not reply to the sender.</p><label>Support space<select name="space">'+['general','apps','billing','privacy','bugs'].map(k=>opt(k,label(k))).join('')+'</select></label><button class="button plain small">Create support ticket</button><p class="form-err" role="alert"></p></form>':'')+'</div></section>'
 }
 function awsDomainCard(d){
  if(!awsSetup||!d.verified||d.domain.endsWith('.test'))return '';
@@ -93,8 +93,43 @@ const toolTitles={contacts:'Contacts',signatures:'Signatures',templates:'Templat
 const toolOne={contacts:'contact',signatures:'signature',templates:'template',labels:'label'};
 function formatBytes(value){const n=Number(value);if(!Number.isFinite(n)||n<0)return 'Unknown';if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KiB';return (n/1048576).toFixed(1)+' MiB'}
 function mailStorageCard(){
- const s=mail.storage;if(!s||!Number.isFinite(s.used_bytes)||!(s.limit_bytes>0))return '';
- return '<section class="setup-card mail-storage"><h2>Project storage</h2><label for="mail-quota">'+esc(formatBytes(s.used_bytes))+' of '+esc(formatBytes(s.limit_bytes))+' used</label><progress id="mail-quota" max="'+esc(s.limit_bytes)+'" value="'+esc(Math.min(s.used_bytes,s.limit_bytes))+'"></progress>'+(Number.isFinite(s.queued_bytes)&&s.queued_limit_bytes>0?'<p>Outbound queue: '+esc(formatBytes(s.queued_bytes))+' of '+esc(formatBytes(s.queued_limit_bytes))+'.</p>':'')+'</section>'
+ return '<section class="setup-card mail-storage" aria-labelledby="mail-storage-title"><h2 id="mail-storage-title" tabindex="-1">Project storage</h2><div class="mail-storage-body" aria-live="polite">'+mailStorageBody()+'</div></section>'
+}
+function mailStorageBody(){
+ const s=mail.storage,loading=mail.storageRequest||s===undefined;
+ const bytes=value=>Number.isFinite(value)&&value>=0;
+ const used=bytes(s?.used_bytes),capacity=bytes(s?.limit_bytes)&&s.limit_bytes>0;
+ const queued=bytes(s?.queued_bytes),queueCapacity=bytes(s?.queued_limit_bytes)&&s.queued_limit_bytes>0;
+ const retry='<button type="button" class="button plain small" data-mail-act="retry-storage" aria-label="Retry storage usage"'+(loading?' aria-disabled="true">Retrying…':'>Retry')+'</button>';
+ if(loading)return '<p>Loading storage usage…</p>'+(s!==undefined&&!(used&&capacity)?retry:'');
+
+ const usage=used&&capacity
+  ?'<label for="mail-quota">'+esc(formatBytes(s.used_bytes))+' of '+esc(formatBytes(s.limit_bytes))+' used</label><progress id="mail-quota" max="'+esc(s.limit_bytes)+'" value="'+esc(Math.min(s.used_bytes,s.limit_bytes))+'"></progress>'
+  :'<p>Storage usage is unavailable.</p>'+(used?'<p>'+esc(formatBytes(s.used_bytes))+' used.</p>':capacity?'<p>Capacity: '+esc(formatBytes(s.limit_bytes))+'.</p>':'');
+ const queue=queued&&queueCapacity?'<p>Outbound queue: '+esc(formatBytes(s.queued_bytes))+' of '+esc(formatBytes(s.queued_limit_bytes))+'.</p>'
+  :queued?'<p>Outbound queue: '+esc(formatBytes(s.queued_bytes))+' used.</p>'
+  :queueCapacity?'<p>Outbound queue capacity: '+esc(formatBytes(s.queued_limit_bytes))+'.</p>':'';
+ return usage+queue+(used&&capacity?'':retry)
+}
+function paintMailStorage(){
+ const body=root.querySelector('.mail-storage-body');
+ if(!body){paint();return}
+ const retry='[data-mail-act="retry-storage"]';
+ const refocus=body.querySelector(retry)===document.activeElement;
+ body.innerHTML=mailStorageBody();
+ if(refocus)(body.querySelector(retry)||root.querySelector('#mail-storage-title'))?.focus()
+}
+function fetchMailStorage(c){
+ if(c.storageRequest)return c.storageRequest;
+ c.storageRequest=api(mailPath('/storage')).then(data=>{c.storage=data},e=>{
+  c.storage=null;
+  if(liveMail(c))fail(e)
+ }).finally(()=>{
+  c.storageRequest=null;
+  if(liveMail(c)&&c.folder==='settings')paintMailStorage()
+ });
+ paintMailStorage();
+ return c.storageRequest
 }
 function contactImportPanel(c){
  const rows=c.contactPreview, error='<p class="form-err" role="alert"></p>';
@@ -180,19 +215,21 @@ async function previewPart(c,m,idx,trigger){
 async function enterMail(folder){mail.folder=Object.hasOwn(mailFolders,folder)?folder:'inbox';paint();await refreshMail()}
 async function refreshMail(){
  const c=mail,n=++c.settingsRun;c.bulkNote='';const prefix=mailPath();
+ const storage=c.folder==='settings'?fetchMailStorage(c):null;
  try {
   // Retry only idempotent reads after a transport interruption. Do not replay writes.
   const read=async path=>{try{return await api(path)}catch(e){if(e.status||!liveMail(c)||n!==c.settingsRun)throw e;return await api(path)}};
   const [d,b,a]=await Promise.all(['/domains','/mailboxes','/aliases'].map(k=>read(prefix+k)));
-  const optional=[],wanted=c.folder==='settings'?['storage']:c.folder==='outbox'?[]:c.folder==='organize'?['contacts','signatures','templates','labels']:['labels'];
+  const optional=[],wanted=c.folder==='settings'||c.folder==='outbox'?[]:c.folder==='organize'?['contacts','signatures','templates','labels']:['labels'];
   for(let i=0;i<wanted.length;i+=2){
    if(!liveMail(c)||n!==c.settingsRun)return;
-   optional.push(...await Promise.all(wanted.slice(i,i+2).map(async k=>{try{return [k,await read(prefix+(k==='storage'?'/storage':'/tools/'+k+(k==='contacts'&&c.folder==='organize'&&c.contactQuery?'?q='+enc(c.contactQuery):''))),null]}catch(e){if(e.status===401)throw e;return [k,null,e]}})));
+   optional.push(...await Promise.all(wanted.slice(i,i+2).map(async k=>{try{return [k,await read(prefix+'/tools/'+k+(k==='contacts'&&c.folder==='organize'&&c.contactQuery?'?q='+enc(c.contactQuery):'')),null]}catch(e){if(e.status===401)throw e;return [k,null,e]}})));
   }
   if(!liveMail(c)||n!==c.settingsRun)return;
-  c.domains=d.domains;c.boxes=b.mailboxes;c.aliases=a.aliases;c.tools={};c.toolErrors={};c.storage=null;
-  for(const [k,data,err] of optional){if(err)c.toolErrors[k]=err.message;else if(k==='storage')c.storage=data;else c.tools[k]=data[k]}
+  c.domains=d.domains;c.boxes=b.mailboxes;c.aliases=a.aliases;c.tools={};c.toolErrors={};
+  for(const [k,data,err] of optional){if(err)c.toolErrors[k]=err.message;else c.tools[k]=data[k]}
   c.error='';if(c.folder==='settings'||c.folder==='organize'){c.busy=false;paint()}else await fetchMailList(c.detail?.id);
+  await storage;
  }catch(e){if(n===c.settingsRun)mailFail(c,e)}
 }
 async function fetchMailList(keep){const c=mail,n=++c.listed; c.opened++;c.threadRun++;c.thread=null;c.detail=null;c.busy=true;c.error='';root.querySelector('.pager-range')?.remove();const queue=c.folder==='outbox';const args=new URLSearchParams({limit:String(pageSize+1),offset:String(c.offset)});if(!queue){args.set('folder',c.folder);if(c.q)args.set('q',c.q);if(c.box)args.set('mailbox',c.box);if(!c.labelId){const x=c.advanced||{};if(x.all)args.set('folder','all');for(const k of ['sender','subject','after','before','has_attachments','unread','starred'])if(x[k])args.set(k,String(x[k]))}}
@@ -306,8 +343,10 @@ async function saveMailForm(f,submitter){const c=mail,b=epoch,id=c?.detail?.id,f
  }catch(e){if(b!==epoch||!f.isConnected||fail(e))return;formError(f,e.message)}
  finally{if(f.isConnected){delete f.dataset.busy;buttons.forEach(x=>x.disabled=false)}}
 }
-async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;const act=el.dataset.mailAct,m=c.detail;if(act==='copy-dns'||act==='copy-sender'){const text=act==='copy-sender'?(m?.from_addr||''):(el.dataset.copyText||'');if(act==='copy-sender'&&!text)return;try{await navigator.clipboard.writeText(text);notify(act==='copy-sender'?'Sender address copied to clipboard.':'Copied to clipboard.')}catch{notify('Copy failed. Select the text and copy it manually.')}return}el.disabled=true;const id=m?.id;
+async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;const act=el.dataset.mailAct,m=c.detail;if(act==='copy-dns'||act==='copy-sender'){const text=act==='copy-sender'?(m?.from_addr||''):(el.dataset.copyText||'');if(act==='copy-sender'&&!text)return;try{await navigator.clipboard.writeText(text);notify(act==='copy-sender'?'Sender address copied to clipboard.':'Copied to clipboard.')}catch{notify('Copy failed. Select the text and copy it manually.')}return}const id=m?.id;
  try{
+ if(act==='retry-storage'){if(c.folder==='settings')await fetchMailStorage(c);return}
+ el.disabled=true;
  if(act==='cancel-import'){if(!c.importing){c.contactPreview=null;paint()}return}
  if(el.dataset.toolTab){c.tab=el.dataset.toolTab;c.toolEdit={};paint();return}
  if(el.dataset.toolEdit){c.toolEdit={[c.tab||'contacts']:el.dataset.toolEdit};paint();document.querySelector('#mail-tool-edit input:not([disabled]),#mail-tool-edit textarea')?.focus();return}

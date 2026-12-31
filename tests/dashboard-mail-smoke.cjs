@@ -23,6 +23,63 @@ await nav('#projects');await save(form('login',{email:'mail-ui@example.test',pas
 await save(form('project-form',{name:'Mail UI test',origin:''}));const first=location.hash.split('/')[1],url='#project/'+first+'/mail/',server='/api/workspace/projects/'+first+'/mail';
 await nav('#projects');assert.match(html,/Open Support Desk/);assert.match(html,/Open Mail/);assert.doesNotMatch(html,/<aside/);
 await nav(url+'inbox');assert.match(html,/Nothing in Inbox yet/);assert.match(html,/Set up a mailbox/);await nav(url+'settings');
+if(hard){
+ const storage=()=>html.match(/<section class="setup-card mail-storage".*?<\/section>/)?.[0]||'';
+ const good={used_bytes:8,limit_bytes:100,queued_bytes:0,queued_limit_bytes:40};
+ const unavailable=()=>{
+  assert.match(storage(),/Storage usage is unavailable/);
+  assert.match(storage(),/data-mail-act="retry-storage"/);
+  assert.doesNotMatch(storage(),/<progress|NaN|Infinity/);
+ };
+ assert.match(storage(),/0 B of .* used/);
+ assert.match(storage(),/Outbound queue: 0 B of/);
+
+ let result=good,releaseStorage;
+ const mockStorage=()=>new Response(JSON.stringify(result),{status:200});
+ sandbox.fetch=(p,o)=>p===server+'/storage'?mockStorage():via(p,o);
+ await act('refresh');assert.match(storage(),/8 B of 100 B used/);
+ result={...good,used_bytes:99};await act('refresh');assert.match(storage(),/max="100" value="99"/);
+ result={...good,used_bytes:110,queued_bytes:null};await act('refresh');
+ assert.match(storage(),/110 B of 100 B used/);assert.match(storage(),/max="100" value="100"/);
+ assert.match(storage(),/Outbound queue capacity: 40 B/);
+
+ for(const bad of [
+  {...good,used_bytes:undefined},{...good,used_bytes:null},{...good,used_bytes:-1},
+  {...good,used_bytes:'0'},{...good,used_bytes:{}},{...good,used_bytes:true},
+  {...good,limit_bytes:undefined},{...good,limit_bytes:null},{...good,limit_bytes:0},
+  {...good,limit_bytes:-1},{...good,limit_bytes:'100'},null,[],42,
+ ]){
+  result=bad;await act('refresh');unavailable();
+ }
+ result={...good,used_bytes:null};await act('refresh');unavailable();
+ assert.match(storage(),/Capacity: 100 B/);assert.match(storage(),/Outbound queue: 0 B of 40 B/);
+ assert.doesNotMatch(storage(),/0 B used/);
+ result={...good,limit_bytes:undefined};await act('refresh');unavailable();assert.match(storage(),/8 B used/);
+ sandbox.fetch=(p,o)=>p===server+'/storage'?new Response('{"limit_bytes":1e999,"used_bytes":1}'):via(p,o);
+ await act('refresh');unavailable();
+ sandbox.fetch=(p,o)=>p===server+'/storage'?new Response('not JSON'):via(p,o);
+ await act('refresh');unavailable();
+ sandbox.fetch=(p,o)=>p===server+'/storage'?Promise.reject(new Error('Fixture disconnected')):via(p,o);
+ await act('refresh');unavailable();
+
+ let retryCalls=0;
+ sandbox.fetch=(p,o)=>p===server+'/storage'
+  ?(retryCalls++,new Promise(resolve=>{releaseStorage=resolve})):via(p,o);
+ const retry=act('retry-storage'),duplicate=act('retry-storage');
+ assert.equal(retryCalls,1);assert.match(storage(),/Loading storage usage/);
+ assert.match(storage(),/aria-disabled="true">Retrying/);assert.doesNotMatch(storage(),/<progress|8 B used/);
+ releaseStorage(new Response('{}',{status:503}));await Promise.all([retry,duplicate]);unavailable();
+ const failed=act('retry-storage');releaseStorage(new Response('{}',{status:503}));await failed;unavailable();
+ const recovered=act('retry-storage');result=good;releaseStorage(mockStorage());await recovered;
+ assert.equal(retryCalls,3);assert.match(storage(),/8 B of 100 B used/);assert.doesNotMatch(storage(),/Retry/);
+
+ const prior=act('refresh'),resolvePrior=releaseStorage;
+ sandbox.fetch=(p,o)=>p===server+'/storage'?mockStorage():via(p,o);
+ result={...good,used_bytes:90};await nav(url+'settings');assert.match(storage(),/90 B of 100 B used/);
+ resolvePrior(new Response('{}',{status:503}));await prior;assert.match(storage(),/90 B of 100 B used/);
+ sandbox.fetch=via;
+ console.log('PASS: storage loading, validated counters, independent queue data, failed and successful retry, request deduplication, and stale response isolation');
+}
 await save(form('mail-domain',{domain:'studio.test'}));assert.match(html,/Pending local verification/);const challenge=run('mail.domains[0].txt_value');
 python('-m','growthsent_workspace.main','--data',dataDir,'verify-test-mail-domain',first,'studio.test',challenge);await act('refresh');assert.match(html,/Verified locally/);const dnsCard=run("domainCard({id:'synthetic',domain:'example.com',status:'pending',txt_name:'_growthsent.example.com',txt_value:'growthsent-verify=synthetic'})");assert.match(dnsCard,/aria-label="Copy TXT name"/);assert.match(dnsCard,/aria-label="Copy TXT value"/);assert.match(dnsCard,/data-copy-text="_growthsent\.example\.com"/);assert.match(dnsCard,/data-copy-text="growthsent-verify=synthetic"/);sandbox.copied=[];sandbox.navigator={clipboard:{writeText:async t=>{sandbox.copied.push(t)}}};await act('copy-dns',{copyText:'_growthsent.example.com'});await act('copy-dns',{copyText:'growthsent-verify=synthetic'});assert.deepEqual(sandbox.copied,['_growthsent.example.com','growthsent-verify=synthetic']);assert.match(notices.at(-1),/Copied to clipboard/);sandbox.navigator={clipboard:{writeText:async()=>{throw new Error('denied')}}};await act('copy-dns',{copyText:'synthetic'});assert.match(notices.at(-1),/Copy failed/);
 await save(form('mail-box',{address:'owner@studio.test'}));await save(form('mail-alias',{address:'bugs@studio.test',target:'owner@studio.test'}));assert.match(html,/bugs@studio.test/);
@@ -32,9 +89,15 @@ if(hard){
  const originalQuery=grant.querySelector;grant.querySelector=q=>q==='.grant-result'?result:originalQuery(q);
  await save(grant);assert.match(result.innerHTML,/One-use grant/);assert.match(result.innerHTML,/GROWTHSENT_INSTALL_GRANT_FILE/);
 }
-const seed='import smtplib,sys; from email.message import EmailMessage; m=EmailMessage(); m["From"]="guest@fixture.test"; m["To"]="bugs@studio.test"; m["Subject"]="Synthetic customer note"; m.set_content("Synthetic request for support."); m.add_attachment(b"fixture bytes",maintype="application",subtype="octet-stream",filename="receipt.txt");\nwith smtplib.SMTP("127.0.0.1",int(sys.argv[1]),local_hostname="ui.test") as s: s.send_message(m)';
-python('-c',seed,process.env.GROWTHSENT_TEST_SMTP);
-await nav(url+'inbox');await save(form('mail-search',{q:'customer'}));const mid=run('mail.rows[0].id');await act('',{mailId:mid});assert.match(html,/SENDER UNVERIFIED/);assert.match(html,/data-mail-act="copy-sender"/);assert.match(html,/Copy address/);sandbox.copied=[];sandbox.navigator={clipboard:{writeText:async t=>{sandbox.copied.push(t)}}};await act('copy-sender');assert.deepEqual(sandbox.copied,['guest@fixture.test']);assert.match(notices.at(-1),/Sender address copied to clipboard/);sandbox.navigator={clipboard:{writeText:async()=>{throw new Error('denied')}}};await act('copy-sender');assert.match(notices.at(-1),/Copy failed\. Select the text and copy it manually\./);assert.match(html,/Synthetic request for support/);assert.match(html,/receipt.txt/);assert.equal(await (await via(server+'/messages/'+mid+'/attachments/0')).text(),'fixture bytes');
+const longAddr='very-long-unbroken-sender-local-part@extremely-long-example-domain-name.fixture.test';
+const seed='import smtplib,sys; from email.message import EmailMessage\nwith smtplib.SMTP("127.0.0.1",int(sys.argv[1]),local_hostname="ui.test") as s:\n m2=EmailMessage(); m2["From"]=sys.argv[2]; m2["To"]="bugs@studio.test"; m2["Subject"]="Long sender note"; m2.set_content("Second sender body."); s.send_message(m2)\n m=EmailMessage(); m["From"]="guest@fixture.test"; m["To"]="bugs@studio.test"; m["Subject"]="Synthetic customer note"; m.set_content("Synthetic request for support."); m.add_attachment(b"fixture bytes",maintype="application",subtype="octet-stream",filename="receipt.txt"); s.send_message(m)';
+python('-c',seed,process.env.GROWTHSENT_TEST_SMTP,longAddr);
+await nav(url+'inbox');await save(form('mail-search',{q:'Long sender'}));const longMid=run('mail.rows[0].id');await act('',{mailId:longMid});assert.match(html,/class="author mail-author"/);assert.match(html,new RegExp(longAddr.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+sandbox.copied=[];sandbox.navigator={clipboard:{writeText:async t=>{sandbox.copied.push(t)}}};
+await act('copy-sender');assert.deepEqual(sandbox.copied,[longAddr]);await act('read');
+await save(form('mail-search',{q:'customer'}));const mid=run('mail.rows[0].id');await act('',{mailId:mid});assert.match(html,/SENDER UNVERIFIED/);assert.match(html,/data-mail-act="copy-sender"/);assert.match(html,/Copy address/);await act('copy-sender');assert.deepEqual(sandbox.copied,[longAddr,'guest@fixture.test']);assert.match(notices.at(-1),/Sender address copied to clipboard/);sandbox.navigator={clipboard:{writeText:async()=>{throw new Error('denied')}}};await act('copy-sender');assert.match(notices.at(-1),/Copy failed\. Select the text and copy it manually\./);
+const mailCss=await (await via('/mail.css')).text();assert.match(mailCss,/\.mail-author\{min-width:0\}/);assert.match(mailCss,/\.mail-author>span:not\(\.avatar\)\{[^}]*overflow-wrap:anywhere/);assert.match(mailCss,/@media\(max-width:760px\)\{[\s\S]*\.mail-author\{flex-wrap:wrap\}/);assert.match(mailCss,/\.mail-copy-sender\{[^}]*max-width:100%/);
+assert.match(html,/Synthetic request for support/);assert.match(html,/receipt.txt/);assert.equal(await (await via(server+'/messages/'+mid+'/attachments/0')).text(),'fixture bytes');
 await act('flag');assert.match(html,/>Unstar</);await act('read');assert.match(html,/Mark unread/);
 await save(form('mail-ticket',{space:'bugs'}));await nav(location.hash);if(hard){assert.match(run('reader()'),/Internal note/);await save(form('reply',{body:'Investigating locally'}));assert.match(run('reader()'),/Investigating locally/);assert.doesNotMatch(run('reader()'),/Send reply/);assert.equal((await (await via(server+'/outbox')).json()).deliveries.length,0)}
 await nav(url+'inbox');await act('',{mailId:mid});await act('move');await nav(url+'archive');await act('',{mailId:mid});await act('trash');await nav(url+'trash');await act('',{mailId:mid});await act('restore');await nav(url+'inbox');assert.equal(run('mail.rows[0].id'),mid);assert.match(html,/Unread only/);assert.match(html,/Starred only/);await save(form('mail-search',{starred:'on'}));assert.equal(run('mail.rows.length'),1);await save(form('mail-search',{unread:'on'}));assert.equal(run('mail.rows.length'),0);await save(form('mail-search',{}));assert.equal(run('mail.rows[0].id'),mid);
