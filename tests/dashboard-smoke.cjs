@@ -19,7 +19,27 @@ await nav('#project/'+first+'/setup');assert.match(backing,new RegExp('/p/'+firs
 await save(form('project-form',{name:'First mailbox',origin:'http://127.0.0.1:3008'},{id:first}));assert.match(backing,/127.0.0.1:3008/);
 const r=await fetch(origin+'/p/'+first+'/api/requests',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':require('node:crypto').randomUUID(),'X-GrowthSent-Recovery':require('node:crypto').randomBytes(32).toString('hex')},body:JSON.stringify({space:'bugs',name:'Visitor One',subject:'Real widget report',body:'original visitor text'})});assert.equal(r.status,201);const visitor=await r.json();
 await nav('#project/'+first+'/bugs');assert.match(run('reader()'),/original visitor text/);await save(form('reply',{body:'Founder response through controller'}));assert.match(run('reader()'),/Founder response through controller/);const vr=await fetch(origin+'/p/'+first+'/api/requests/'+visitor.thread.id,{headers:{Authorization:'Bearer '+visitor.access_token}});assert.ok((await vr.json()).messages.some(x=>x.author==='owner'&&x.body==='Founder response through controller'));
-sandbox.btn={...tag,isConnected:true};await run('toggle(btn)');assert.match(run('listPane()'),/No bug reports here/);await run("status='closed';loadList()");assert.match(run('reader()'),/Reopen/);await run('toggle(btn)');await run("status='open';query='visitor text';loadList()");assert.match(run('reader()'),/Founder response through controller/);await run("query='no match';loadList()");assert.match(run('listPane()'),/No conversations match/);
+sandbox.btn={...tag,isConnected:true};await run('toggle(btn)');assert.match(run('listPane()'),/No bug reports here/);assert.doesNotMatch(run('listPane()'),/clear-search/);await run("status='closed';loadList()");assert.match(run('reader()'),/Reopen/);
+await run("query='no match';loadList()");
+assert.match(run('listPane()'),/data-act="clear-search">Clear search/);
+const failedList=run("listError='Unable to load';listPane()");
+assert.match(failedList,/Retry/);
+assert.doesNotMatch(failedList,/clear-search/);
+run("listError=''");
+const searchInput={...tag,value:'no match',focus(){this.focused=true}};
+const originalGetById=document.getElementById;
+document.getElementById=id=>id==='search'?searchInput:originalGetById(id);
+await run('offset=20;clearSearch()');
+assert.equal(searchInput.value,'');
+assert.equal(searchInput.focused,true);
+assert.equal(run('query'),'');
+assert.equal(run('offset'),0);
+assert.equal(run('status'),'closed');
+assert.equal(run('space'),'bugs');
+assert.equal(run('pid'),first);
+assert.match(run('reader()'),/Reopen/);
+document.getElementById=originalGetById;
+await run('toggle(btn)');await run("status='open';query='visitor text';loadList()");assert.match(run('reader()'),/Founder response through controller/);await run("query='no match';loadList()");assert.match(run('listPane()'),/No conversations match/);
 await nav('#projects');await save(form('project-form',{name:'Second mailbox',origin:''},{id:''}));const second=location.hash.split('/')[1];assert.notEqual(first,second);await nav(location.hash);assert.match(run('listPane()'),/You’re all caught up/);assert.doesNotMatch(run('reader()'),/Real widget report/);await nav('#project/'+first+'/inbox');assert.match(run('reader()'),/Founder response through controller/);
 let hold,signal;const gate=new Promise(r=>hold=r),seen=new Promise(r=>signal=r);pending=async path=>{if(path.includes('/'+first+'/threads?')){signal();await gate}};const delayed=run('loadList(true)');await seen;await nav('#project/'+second+'/inbox');hold();await delayed;assert.match(run('listPane()'),/You’re all caught up/);assert.equal(run('data'),null);assert.equal(run('selected'),'');
 if(process.env.GROWTHSENT_TEST_HARDENED==='1'){await nav('#project/'+first+'/inbox');assert.match(run('reader()'),/Revoke visitor link/);await run('revokeLink(btn)');assert.match(alerts.at(-1),/access revoked/);const gone=await fetch(origin+'/p/'+first+'/api/requests/'+visitor.thread.id,{headers:{Authorization:'Bearer '+visitor.access_token}});assert.ok(!gone.ok)}
