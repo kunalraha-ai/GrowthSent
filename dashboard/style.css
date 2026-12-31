@@ -36,6 +36,7 @@
 .compose-tabs button[aria-pressed="true"]{background:var(--lavender);color:var(--violet-dark)}
 .reply.private-mode,.reply-note.private-msg{background:#fffaf0;border:1px solid #e0cd98}
 .reply.private-mode textarea{background:#fffcf7}
+.reply-count{display:block;margin:-2px 0 6px;text-align:right;font-variant-numeric:tabular-nums}
 .move-ticket{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:12px 0 0;font-size:.79rem;color:var(--muted)}
 .move-ticket select{border:1px solid var(--line);border-radius:7px;background:white;color:var(--ink);padding:5px 8px}
 .move-ticket .button{font-size:.76rem;min-height:31px}
