@@ -239,23 +239,78 @@ class ProductivityStore:
                         "ORDER BY added_at DESC,mid DESC LIMIT ? OFFSET ?", (pid,lid,limit,offset))]
         return self._run(pid, False, run)
 
-    def label_messages(self, pid, lid, limit, offset):
-        ids = self.label_ids(pid, lid, limit, offset)
-        if not ids: return []
+    def _summaries_by_ids(self, pid, ids):
+        if not ids:
+            return []
         if self.mongo is not None:
             docs = self.mongo.db.mail_items.find(
-                {"project_id":pid, "_id":{"$in":ids}},
-                {"text":0, "_id":0, "attachments":0, "raw_size":0})
-            by_id = {r["id"]:r for r in docs}
+                {"project_id": pid, "_id": {"$in": ids}},
+                {"text": 0, "_id": 0, "attachments": 0, "raw_size": 0},
+            )
+            by_id = {r["id"]: r for r in docs}
         else:
             # Bounded page, same summary shape as native folder listings.
             # Never load an attachment or full message body for the list view.
             marks = ",".join("?" for _ in ids)
             with self.mail._db() as db:
-                rows = db.execute(f"SELECT {self.mail._COLUMNS},substr(body,1,160) AS preview "
-                                  f"FROM mail_messages WHERE project_id=? AND id IN ({marks})", (pid,*ids))
-                by_id = {r["id"]:self.mail._view(r) for r in rows}
+                rows = db.execute(
+                    f"SELECT {self.mail._COLUMNS},substr(body,1,160) AS preview "
+                    f"FROM mail_messages WHERE project_id=? AND id IN ({marks})",
+                    (pid, *ids),
+                )
+                by_id = {r["id"]: self.mail._view(r) for r in rows}
         return [by_id[mid] for mid in ids if mid in by_id]
+
+    def label_messages(self, pid, lid, limit, offset):
+        return self._summaries_by_ids(pid, self.label_ids(pid, lid, limit, offset))
+
+    def multi_label_ids(self, pid, lids, match="any", limit=50, offset=0):
+        """Return deduplicated matching message IDs ordered by newest matching assignment DESC, mid DESC."""
+        if type(limit) is not int or type(offset) is not int or not (1 <= limit <= 100 and 0 <= offset <= 100000):
+            raise ValueError("Invalid pagination")
+        if match not in ("any", "all"):
+            raise ValueError("Invalid match mode")
+        if not lids or any(not isinstance(x, str) or not x for x in lids):
+            raise ValueError("Invalid labels")
+        distinct_lids = list(dict.fromkeys(lids))
+        if len(distinct_lids) > 5:
+            raise ValueError("Too many labels")
+
+        def run(data, tx):
+            for lid in distinct_lids:
+                self._require_label(data, lid)
+            if self.mongo is not None:
+                pipeline = [
+                    {"$match": {"project_id": pid, "label_id": {"$in": distinct_lids}}},
+                    {"$group": {"_id": "$mid", "newest": {"$max": "$added_at"}, "count": {"$sum": 1}}},
+                ]
+                if match == "all":
+                    pipeline.append({"$match": {"count": len(distinct_lids)}})
+                pipeline.extend([
+                    {"$sort": {"newest": -1, "_id": -1}},
+                    {"$skip": offset},
+                    {"$limit": limit},
+                ])
+                rows = self.mongo.db.mail_tools_labels.aggregate(pipeline, session=tx)
+                return [r["_id"] for r in rows]
+
+            marks = ",".join("?" for _ in distinct_lids)
+            having = "HAVING COUNT(*)=? " if match == "all" else ""
+            params = (pid, *distinct_lids, len(distinct_lids), limit, offset) if match == "all" else (pid, *distinct_lids, limit, offset)
+            sql = (
+                f"SELECT mid FROM mail_tools_labels WHERE project_id=? AND label_id IN ({marks}) "
+                f"GROUP BY mid {having}ORDER BY MAX(added_at) DESC,mid DESC LIMIT ? OFFSET ?"
+            )
+            return [r[0] for r in tx.execute(sql, params)]
+
+        return self._run(pid, False, run)
+
+    def multi_label_messages(self, pid, lids, match="any", limit=50, offset=0):
+        """Return bounded message summaries for multiple labels without body or attachments."""
+        return self._summaries_by_ids(
+            pid,
+            self.multi_label_ids(pid, lids, match=match, limit=limit, offset=offset),
+        )
 
     def set_membership(self, pid, lid, mids, add):
         def run(data, tx):

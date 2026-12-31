@@ -330,3 +330,171 @@ def test_mongo_productivity_real_router_with_test_double(monkeypatch):
             assert storage.db.mail_tools_labels.count_documents({"mid":mid})==0
     finally:
         storage.close()
+
+
+def test_multi_label_filter_any_all_single_and_empty(setup, monkeypatch):
+    import growthsent_workspace.mail_productivity as mp
+    _, _, a, _, p, _, mail = setup
+    base = P + f"/projects/{p}/mail/tools"
+    long_body = "Synthetic body prefix " + ("x" * 200)
+    m1 = mail.save_draft(p, BOX, {
+        "subject": "One",
+        "text": long_body,
+        "attachments": [{"filename": "note.txt", "content_type": "text/plain", "data": b"synthetic"}],
+    })["id"]
+    m2 = mail.save_draft(p, BOX, {"subject": "Two", "text": "Second preview"})["id"]
+    m3 = mail.save_draft(p, BOX, {"subject": "Three", "text": "Third preview"})["id"]
+    m4 = mail.save_draft(p, BOX, {"subject": "Four", "text": "Fourth preview"})["id"]
+
+    l1 = ok(req(a, "POST", base + "/labels", {"name": "Alpha"}))["label"]["id"]
+    l2 = ok(req(a, "POST", base + "/labels", {"name": "Beta"}))["label"]["id"]
+    l3 = ok(req(a, "POST", base + "/labels", {"name": "Gamma"}))["label"]["id"]
+    l_empty = ok(req(a, "POST", base + "/labels", {"name": "Unused"}))["label"]["id"]
+
+    ticks = iter(f"2026-12-31T10:00:0{i}.000000+00:00" for i in range(1, 10))
+    monkeypatch.setattr(mp, "_now", lambda: next(ticks))
+
+    def add_lbl(lid, mids):
+        return ok(req(a, "POST", base + "/bulk", {"action": "add_label", "ids": mids, "label_id": lid}))
+
+    add_lbl(l1, [m1])        # t=1
+    add_lbl(l1, [m2])        # t=2
+    add_lbl(l2, [m2])        # t=3 (newest matching for m2)
+    add_lbl(l2, [m3])        # t=4 (newest matching for m3)
+    add_lbl(l3, [m4])        # t=5
+    # Assigning an unrequested label later must not change order for (l1, l2).
+    add_lbl(l3, [m1])        # t=6
+
+    single_expected = ok(a.get(base + f"/labels/{l1}/messages"))["messages"]
+    assert [m["id"] for m in single_expected] == [m2, m1]
+    for params in ([("label_id", l1)], [("label_id", l1), ("match", "any")], [("label_id", l1), ("match", "all")]):
+        assert ok(a.get(base + "/labels/messages", params=params))["messages"] == single_expected
+
+    any_default = ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]))["messages"]
+    any_explicit = ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("match", "any")]))["messages"]
+    assert any_default == any_explicit
+    assert [m["id"] for m in any_default] == [m3, m2, m1]
+
+    # Summary-only projection: preview present, body/raw/attachments excluded.
+    summary_m1 = next(m for m in any_default if m["id"] == m1)
+    assert summary_m1["preview"] == long_body[:160]
+    assert "text" not in summary_m1
+    assert "body" not in summary_m1
+    assert "raw" not in summary_m1
+    assert "attachments" not in summary_m1
+
+    all_match = ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("match", "all")]))["messages"]
+    assert [m["id"] for m in all_match] == [m2]
+
+    # Empty results for non-overlapping or unused labels.
+    assert ok(a.get(base + "/labels/messages", params=[("label_id", l2), ("label_id", l3), ("match", "all")]))["messages"] == []
+    assert ok(a.get(base + "/labels/messages", params=[("label_id", l_empty), ("match", "any")]))["messages"] == []
+    assert ok(a.get(base + "/labels/messages", params=[("label_id", l_empty), ("label_id", l1), ("match", "all")]))["messages"] == []
+
+
+def test_multi_label_filter_dedup_limit_and_validation(setup):
+    _, _, a, _, p, _, mail = setup
+    base = P + f"/projects/{p}/mail/tools"
+    mid = mail.save_draft(p, BOX, {"subject": "Dedupe test", "text": "Synthetic"})["id"]
+    lids = [ok(req(a, "POST", base + "/labels", {"name": f"L{i}"}))["label"]["id"] for i in range(6)]
+    ok(req(a, "POST", base + "/bulk", {"action": "add_label", "ids": [mid], "label_id": lids[0]}))
+    ok(req(a, "POST", base + "/bulk", {"action": "add_label", "ids": [mid], "label_id": lids[4]}))
+
+    # 6 query params representing 5 distinct label IDs must succeed after deduplication.
+    repeated_five = [("label_id", x) for x in (lids[0], lids[1], lids[0], lids[2], lids[3], lids[4])]
+    res = ok(a.get(base + "/labels/messages", params=repeated_five))
+    assert [m["id"] for m in res["messages"]] == [mid]
+    res_all = ok(a.get(base + "/labels/messages", params=[("label_id", lids[0]), ("label_id", lids[0]), ("label_id", lids[4]), ("match", "all")]))
+    assert [m["id"] for m in res_all["messages"]] == [mid]
+
+    # 6 distinct label IDs must be rejected with 422.
+    assert a.get(base + "/labels/messages", params=[("label_id", x) for x in lids]).status_code == 422
+
+    # Missing, malformed, unsupported match, and invalid pagination inputs -> 422.
+    assert a.get(base + "/labels/messages").status_code == 422
+    for bad_id in ("", "not-hex", "A" * 32, "g" * 32, lids[0][:-1]):
+        assert a.get(base + "/labels/messages", params=[("label_id", bad_id)]).status_code == 422
+    for bad_match in ("", "ALL", "xor", "none"):
+        assert a.get(base + "/labels/messages", params=[("label_id", lids[0]), ("match", bad_match)]).status_code == 422
+    for bad_page in ({"limit": 0}, {"limit": 101}, {"limit": -1}, {"offset": -1}, {"offset": 100001}):
+        assert a.get(base + "/labels/messages", params=[("label_id", lids[0]), *bad_page.items()]).status_code == 422
+
+
+def test_multi_label_filter_pagination_tiebreak_and_lifecycle(setup, monkeypatch):
+    import growthsent_workspace.mail_productivity as mp
+    _, _, a, _, p, _, mail = setup
+    base = P + f"/projects/{p}/mail/tools"
+    mids = [mail.save_draft(p, BOX, {"subject": f"Msg {i}", "text": "Synthetic"})["id"] for i in range(5)]
+    l1 = ok(req(a, "POST", base + "/labels", {"name": "Tag1"}))["label"]["id"]
+    l2 = ok(req(a, "POST", base + "/labels", {"name": "Tag2"}))["label"]["id"]
+
+    # Equal timestamps for mids[0..3] force deterministic mid DESC ordering; mids[4] is newer.
+    eq_ts = "2026-12-31T12:00:00.000000+00:00"
+    monkeypatch.setattr(mp, "_now", lambda: eq_ts)
+    ok(req(a, "POST", base + "/bulk", {"action": "add_label", "ids": [mids[0], mids[1]], "label_id": l1}))
+    ok(req(a, "POST", base + "/bulk", {"action": "add_label", "ids": [mids[2], mids[3]], "label_id": l2}))
+    # Shared label on mids[1] at same timestamp must still deduplicate cleanly.
+    ok(req(a, "POST", base + "/bulk", {"action": "add_label", "ids": [mids[1]], "label_id": l2}))
+
+    newer_ts = "2026-12-31T12:05:00.000000+00:00"
+    monkeypatch.setattr(mp, "_now", lambda: newer_ts)
+    ok(req(a, "POST", base + "/bulk", {"action": "add_label", "ids": [mids[4]], "label_id": l1}))
+
+    expected_order = [mids[4], *sorted(mids[:4], reverse=True)]
+    full = [m["id"] for m in ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("limit", 100)]))["messages"]]
+    assert full == expected_order
+
+    paged = []
+    for off in (0, 2, 4):
+        page = ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("limit", 2), ("offset", off)]))["messages"]
+        paged.extend(m["id"] for m in page)
+    assert paged == expected_order
+    assert ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("limit", 2), ("offset", 6)]))["messages"] == []
+
+    # Remove l1 from mids[1]: excluded from match=all, still in match=any via l2.
+    assert ok(req(a, "POST", base + "/bulk", {"action": "remove_label", "ids": [mids[1]], "label_id": l1}))["updated"] == [mids[1]]
+    assert ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("match", "all")]))["messages"] == []
+    any_after_remove = [m["id"] for m in ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]))["messages"]]
+    assert mids[1] in any_after_remove
+
+    # Trash keeps label membership until purged; purge removes from results.
+    ok(req(a, "POST", base + "/bulk", {"action": "trash", "ids": [mids[4]]}))
+    assert mids[4] in [m["id"] for m in ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]))["messages"]]
+    mail.purge_message(p, mids[4])
+    assert mids[4] not in [m["id"] for m in ok(a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]))["messages"]]
+
+    # Deleting l1 makes multi-label queries referencing l1 return 404; l2 alone continues working.
+    assert ok(req(a, "DELETE", base + "/labels/" + l1, {})) == {}
+    assert a.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]).status_code == 404
+    l2_only = [m["id"] for m in ok(a.get(base + "/labels/messages", params=[("label_id", l2)]))["messages"]]
+    assert set(l2_only) == {mids[1], mids[2], mids[3]}
+
+
+def test_multi_label_filter_auth_and_generic_404_isolation(setup):
+    _, app, a, b, p, p2, _ = setup
+    base = P + f"/projects/{p}/mail/tools"
+    other = P + f"/projects/{p2}/mail/tools"
+
+    l_own = ok(req(a, "POST", base + "/labels", {"name": "Own"}))["label"]["id"]
+    l_del = ok(req(a, "POST", base + "/labels", {"name": "Deleted"}))["label"]["id"]
+    ok(req(a, "DELETE", base + "/labels/" + l_del, {}))
+    l_foreign = ok(req(b, "POST", other + "/labels", {"name": "Foreign"}))["label"]["id"]
+    l_unknown = uuid4().hex
+
+    with TestClient(app, base_url=BASE) as anon:
+        assert anon.get(base + "/labels/messages", params=[("label_id", l_own)]).status_code == 401
+    assert b.get(base + "/labels/messages", params=[("label_id", l_own)]).status_code == 404
+
+    r_unknown = a.get(base + "/labels/messages", params=[("label_id", l_unknown)])
+    r_deleted = a.get(base + "/labels/messages", params=[("label_id", l_del)])
+    r_foreign = a.get(base + "/labels/messages", params=[("label_id", l_foreign)])
+    assert r_unknown.status_code == 404
+    assert r_deleted.status_code == 404
+    assert r_foreign.status_code == 404
+    assert r_unknown.json() == r_deleted.json() == r_foreign.json()
+
+    for bad_lid in (l_unknown, l_del, l_foreign):
+        for mode in ("any", "all"):
+            resp = a.get(base + "/labels/messages", params=[("label_id", l_own), ("label_id", bad_lid), ("match", mode)])
+            assert resp.status_code == 404
+            assert resp.json() == r_unknown.json()
