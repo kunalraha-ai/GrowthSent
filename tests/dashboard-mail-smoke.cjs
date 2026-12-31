@@ -6,8 +6,11 @@ const origin=process.env.GROWTHSENT_TEST_ORIGIN,dataDir=process.env.GROWTHSENT_T
 if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)||!dataDir) throw new Error('Use tests/run-dashboard-ui.py with an isolated local fixture');
 const hard=process.env.GROWTHSENT_BASELINE_UI!=='1',tag={classList:{add(){},remove(){},toggle(){}},addEventListener(){},setAttribute(){},focus(){},close(){}};
 let html='',cookie='',notices=[];const changed=[];
-const root={...tag,set innerHTML(v){html=v},get innerHTML(){return html},querySelector(){return null}};
-const document={...tag,title:'',addEventListener:(type,fn)=>{if(type==='change')changed.push(fn)},querySelector:k=>k==='#root'?root:k==='#toast'?{...tag,set textContent(v){notices.push(v)}}:tag,querySelectorAll:()=>[],getElementById:()=>null};
+// Like a browser, each paint makes a new page checkbox with indeterminate off. Only dashboard code can turn it on.
+let pageBox=null,pageBoxFocused=null;
+const newPageBox=v=>{const input=v.match(/<input type="checkbox" id="mail-select-page"[^>]*>/)?.[0];return input?{checked:/ checked[ >]/.test(input),indeterminate:false,focus(){pageBoxFocused=this}}:null};
+const root={...tag,set innerHTML(v){html=v;pageBox=newPageBox(v)},get innerHTML(){return html},querySelector(){return null}};
+const document={...tag,title:'',addEventListener:(type,fn)=>{if(type==='change')changed.push(fn)},querySelector:k=>k==='#root'?root:k==='#toast'?{...tag,set textContent(v){notices.push(v)}}:tag,querySelectorAll:()=>[],getElementById:id=>id==='mail-select-page'?pageBox:null};
 const location={origin,hash:'#home'},history={replaceState(a,b,h){location.hash=h}};
 async function via(p,o={}){const r=await fetch(origin+p,{...o,headers:{...o.headers,origin,connection:'close',...(cookie?{cookie}:{})}});const set=r.headers.get('set-cookie');if(set)cookie=set.split(';')[0];return r}
 const sandbox={document,URL,URLSearchParams,location,history,window:tag,console,setTimeout,clearTimeout,crypto:webcrypto,confirm:()=>true,matchMedia:()=>({matches:false}),FormData:class{constructor(f){this.data=f.values}get(n){return this.data[n]??null}},fetch:via};
@@ -170,8 +173,34 @@ await save(form('mail-search',{q:'Paged note 07'}));assert.equal(run('mail.rows.
 await save(form('mail-search',{}));await act('next');await change('mbox-filter','owner@paged.test');assert.equal(range(),'1–40');
 await act('next');await change('mail-label-filter',run('mail.tools.labels[0].id'));assert.match(html,/Labeled mail/);assert.equal(range(),'1–40');await act('next');assert.equal(range(),'41–45');
 await nav(pages+'archive');assert.match(html,/Nothing in Archive yet/);assert.equal(range(),null);await nav(pages+'inbox');assert.equal(range(),'1–40');
+// Page checkbox: mixed only while some, but not all, visible rows are selected. Selecting never changes mail.
+const writes=[],none=[false,false],mixed=[false,true],every=[true,false];
+const recorded=async(p,o)=>{if((o?.method||'GET')!=='GET')writes.push(o.method+' '+p);return via(p,o)};
+const box=()=>pageBox&&[pageBox.checked,pageBox.indeterminate];
+const fire=target=>changed.forEach(fn=>fn({target:{id:'',dataset:{},...target}}));
+const tick=(n,checked=true)=>fire({checked,dataset:{selectMail:run('mail.rows['+n+'].id')}});
+// Space on a native checkbox flips checked, clears indeterminate, then fires change.
+const space=()=>{pageBox.checked=!pageBox.checked;pageBox.indeterminate=false;fire({id:'mail-select-page',checked:pageBox.checked});assert.equal(pageBoxFocused,pageBox)};
+sandbox.fetch=recorded;
+assert.deepEqual(box(),none);tick(0);assert.deepEqual(box(),mixed,'one row');tick(1);tick(2);assert.deepEqual(box(),mixed,'several rows');
+const before=pageBox;run('paint()');assert.notEqual(pageBox,before);assert.deepEqual(box(),mixed,'repaint');
+await act('',{mailId:run('mail.rows[5].id')});assert.equal(run('mail.detail.id'),run('mail.rows[5].id'));assert.deepEqual(box(),mixed,'message opened');
+await act('refresh');assert.equal(run('mail.selected.size'),3);assert.deepEqual(box(),mixed,'list refreshed');
+space();assert.equal(run('mail.selected.size'),40);assert.deepEqual(box(),every,'Space: partial to all');
+space();assert.equal(run('mail.selected.size'),0);assert.deepEqual(box(),none,'Space: all to none');
+for(let n=0;n<40;n++)tick(n);assert.deepEqual(box(),every,'every row ticked');
+tick(0,false);assert.equal(run('mail.selected.size'),39);assert.deepEqual(box(),mixed,'one row unticked from all');
+await act('next');assert.equal(run('mail.rows.length'),5);assert.deepEqual(box(),none,'next page');
+tick(0);assert.deepEqual(box(),mixed,'one row on the last page');await act('prev');assert.deepEqual(box(),none,'previous page');
+tick(0);assert.deepEqual(box(),mixed);await nav(pages+'drafts');assert.equal(run('mail.rows.length'),0);assert.equal(box(),null,'empty folder has no page checkbox');
+await nav(pages+'inbox');assert.deepEqual(box(),none,'back from another folder');
+assert.deepEqual(writes,[]);sandbox.fetch=via;
 // Emptying the last page leaves Previous but no range.
 await act('next');run('mail.rows.forEach(m=>mail.selected.add(m.id))');await save(form('mail-bulk',{action:'archive'}));assert.equal(run('mail.rows.length'),0);assert.match(html,/data-mail-act="prev"/);assert.equal(range(),null);
+// An emptied page has no page checkbox, and a mixed state does not follow into a folder that has rows.
+assert.equal(box(),null);sandbox.fetch=recorded;await act('prev');tick(0);assert.deepEqual(box(),mixed);
+await nav(pages+'archive');assert.equal(run('mail.rows.length'),5);assert.deepEqual(box(),none,'folder with rows');tick(0);assert.deepEqual(box(),mixed);
+assert.deepEqual(writes,[]);sandbox.fetch=via;
 await run("signout({isConnected:true})");await nav(url+'inbox');assert.match(html,/Sign in/);assert.doesNotMatch(html,/Synthetic customer note/);
-console.log('PASS: served violet dashboard controller + real authenticated HTTP + loopback SMTP, domain challenge/CLI verification, mailbox/alias, received attachment, folder/search/flags, email-to-ticket'+(hard?' and private note':'')+', edit draft, queue/cancel/capture, visible page range, projects and signout');process.exit(0)
+console.log('PASS: served violet dashboard controller + real authenticated HTTP + loopback SMTP, domain challenge/CLI verification, mailbox/alias, received attachment, folder/search/flags, email-to-ticket'+(hard?' and private note':'')+', edit draft, queue/cancel/capture, visible page range, mixed page selection, projects and signout');process.exit(0)
 })().catch(e=>{console.error(e);process.exit(1)});

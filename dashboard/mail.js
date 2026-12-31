@@ -37,6 +37,12 @@ function mailBulkBar(){
  for(const t of c.tools.labels||[])a.push(['add_label:'+t.id,'Add label: '+t.name]);
  return '<div class="mail-bulk"><label class="mail-check"><input type="checkbox" id="mail-select-page" '+(all?'checked ':'')+(c.bulkBusy?'disabled':'')+'> '+(k?esc(k)+' selected':'Select this page')+'</label>'+(k?'<form id="mail-bulk" class="mail-inline"><label class="visually-hidden" for="mail-bulk-action">Action for selected messages</label><select id="mail-bulk-action" name="action" required>'+opt('','Choose action',true)+a.map(([v,t])=>opt(v,t)).join('')+'</select><button class="button plain small" '+(c.bulkBusy?'disabled':'')+'>Apply</button><p class="form-err" role="alert"></p></form>':'')+'</div>'
 }
+// indeterminate has no HTML attribute, so it must be set again after each paint.
+function syncMailSelection(){
+ const box=document.getElementById('mail-select-page');if(!box)return;
+ const n=mail.rows.filter(r=>mail.selected.has(r.id)).length;
+ box.indeterminate=n>0&&n<mail.rows.length
+}
 async function applyBulk(c,op){
  if(c.bulkBusy||!c.selected.size)return;
  const [action,label_id]=op.split(':'),ids=c.rows.filter(r=>c.selected.has(r.id)).map(r=>r.id);

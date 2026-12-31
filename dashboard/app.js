@@ -161,7 +161,8 @@ function paint(){
    unavailable:()=>block('Workspace unavailable','<p role="alert">'+esc(projectError)+'</p><button class="button plain small" data-act="retry">Try again</button>'),
    missing:()=>block('Mailbox unavailable','<p>This project is not available to the signed-in account.</p><a class="button plain small" href="#projects">Back to projects</a>')};
  document.title=(view==='mail'?mailFolders[mail.folder]+' · Mail · '+project().name:view==='box'?(space==='setup'?'Widget setup':label(space))+' · '+project().name:view==='projects'?'Projects':view==='login'?'Sign in':'Private support inbox')+' | GrowthSent';
- root.innerHTML=(pages[view]||pages.home)()
+ root.innerHTML=(pages[view]||pages.home)();
+ if(view==='mail')syncMailSelection()
 }
 function paintList(){if(view!=='box')return;const old=root.querySelector('.thread-list');if(old)old.outerHTML=listPane()}
 function paintReader(){if(view!=='box')return;const old=root.querySelector('.reader');if(old)old.outerHTML=reader();root.querySelector('.desk')?.classList.toggle('reading',reading)}
