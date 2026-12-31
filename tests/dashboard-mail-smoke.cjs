@@ -57,7 +57,27 @@ if(process.env.GROWTHSENT_TEST_PRO_MAIL==='1'){
  await check(form('mail-contact-import',{}));assert.match(html,/Added 1 of 1 confirmed contacts/);
  assert.equal(run('mail.tools.contacts.length'),2);
  await preview();assert.doesNotMatch(html,/Confirm import/);await act('cancel-import');
- await act('',{toolTab:'templates'});await check(form('mail-tool-edit',{name:'Grant follow-up',subject:'Clarification',body:'Here are the details.'},{dataset:{kind:'templates',key:''}}));assert.match(html,/Grant follow-up/);
+ await act('',{toolTab:'templates'});
+ assert.match(html,/No templates yet/);
+ await check(form('mail-tool-edit',{name:'Grant follow-up',subject:'Clarification',body:'Here are the details.'},{dataset:{kind:'templates',key:''}}));
+ await check(form('mail-tool-edit',{name:'Welcome',subject:'Getting started',body:'Welcome aboard.'},{dataset:{kind:'templates',key:''}}));
+ const templateId=run("mail.tools.templates.find(t=>t.name==='Grant follow-up').id");
+ const templateInput={value:'',focus(){}},results={innerHTML:''},lookup=document.getElementById;
+ document.getElementById=id=>id==='mail-template-search'?templateInput:id==='mail-template-results'?results:lookup(id);
+ sandbox.templateInput=templateInput;
+ function filterTemplates(value){templateInput.value=value;run('updateTemplateSearch(templateInput)');return results.innerHTML}
+ assert.match(filterTemplates('  gRaNt '),/Grant follow-up/);assert.doesNotMatch(results.innerHTML,/Welcome/);
+ assert.match(filterTemplates('CLARIF'),/Grant follow-up/);assert.doesNotMatch(results.innerHTML,/Welcome/);
+ await act('',{toolEdit:templateId});assert.match(html,/Here are the details/);
+ assert.match(filterTemplates('missing'),/No templates match this search/);
+ assert.equal(run('mail.toolEdit.templates'),templateId);
+ await act('clear-template-search');assert.equal(templateInput.value,'');
+ assert.match(results.innerHTML,/Grant follow-up/);assert.match(results.innerHTML,/Welcome/);
+ await act('cancel-tool');assert.doesNotMatch(html,/Here are the details/);
+ filterTemplates('missing');
+ await act('',{toolTab:'labels'});assert.doesNotMatch(html,/mail-template-search/);
+ await act('',{toolTab:'templates'});assert.match(html,/Grant follow-up/);assert.match(html,/Welcome/);
+ document.getElementById=lookup;delete sandbox.templateInput;
  await act('',{toolTab:'signatures'});await check(form('mail-tool-edit',{address:alias,text:'Best, Studio'},{dataset:{kind:'signatures',key:''}}));assert.match(html,/Best, Studio/);
  await act('',{toolTab:'labels'});await check(form('mail-tool-edit',{name:'Grants'},{dataset:{kind:'labels',key:''}}));const lid=run('mail.tools.labels[0].id');assert.match(html,/Grants/);
  await nav(url+'settings');assert.match(html,/Project storage/);
