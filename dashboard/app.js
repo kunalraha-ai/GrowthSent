@@ -33,7 +33,7 @@ const API='/api/workspace', pageSize=40;
 let mailEnabled=true, searchMode="local", awsSetup=false, founderAuthMode=null, clerkConfigured=false;
 let user=null, projects=[], view='home', pid='', space='inbox', selected='', data=null, rows=[];
 let status='open', query='', offset=0, hasMore=false, drawer=false, reading=false;
-let epoch=0, listRun=0, detailRun=0, searchTimer=0, toastTimer=0, lastProject='';
+let epoch=0, listRun=0, detailRun=0, searchTimer=0, toastTimer=0, lastProject='', projectQuery='';
 let setupState=null,setupRun=0;
 const composeModes=new Map(),drafts=new Map();
 const draftKey=(projectId,threadId,mode)=>JSON.stringify([projectId,threadId,mode]);
@@ -87,7 +87,7 @@ async function api(path,{method='GET',body,headers={}}={}){
  if(!r.ok){const e=new Error(typeof d.detail==='string'?d.detail:'Workspace request failed ('+r.status+').');e.status=r.status;throw e}
  return d
 }
-function resetBox(){resetMail();setupRun++;setupState=null;composeModes.clear();drafts.clear();supportWrite=null;clearTimeout(searchTimer);listRun++;detailRun++;pid='';selected='';data=null;rows=[];query='';offset=0;status='open';hasMore=false;drawer=false;reading=false;listBusy=false;detailBusy=false;listError=detailError=projectError=''}
+function resetBox(){resetMail();setupRun++;setupState=null;composeModes.clear();drafts.clear();supportWrite=null;clearTimeout(searchTimer);listRun++;detailRun++;pid='';selected='';data=null;rows=[];query='';projectQuery='';offset=0;status='open';hasMore=false;drawer=false;reading=false;listBusy=false;detailBusy=false;listError=detailError=projectError=''}
 function fail(e){if(e.status===401){logoutLocal();return true}return false}
 function logoutLocal(){if(clerkConfigured&&founderAuthMode==='clerk'){location.assign('/sign-in.html');return}++epoch;resetBox();document.querySelectorAll('dialog[open]').forEach(d=>d.close());user=null;projects=[];lastProject='';view='login';paint();if(location.hash!=='#login')history.replaceState(null,'','#login')}
 function topBar(actions=''){return '<header class="project-top"><div class="project-top-inner">'+brand()+'<nav aria-label="Workspace navigation">'+actions+'</nav></div></header>'}
@@ -95,7 +95,35 @@ function block(title,body){return '<div class="project-shell">'+topBar()+'<main 
 function loginPage(){if(founderAuthMode==='clerk')return block('Founder sign-in',window.Clerk?.loaded?'<p>Continue with your workspace’s Clerk account.</p><button data-act="clerk-signin" class="button primary">Continue with Clerk</button>':'<p>This workspace uses Clerk. The founder sign-in client must be configured on this dashboard before you can sign in here.</p>');return '<div class="project-shell">'+topBar('<a class="button plain small" href="#home">Back to home</a>')+'<main id="main" class="login-wrap"><div class="login-card"><span class="feature-icon">'+icon('inbox',23)+'</span><div class="kicker">FOUNDER WORKSPACE</div><h1>Welcome back<span>.</span></h1><p>Sign in to manage your projects and reply to private conversations.</p><form id="login"><label>Email address<input name="email" type="email" autocomplete="username" required maxlength="254"></label><label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label><p role="alert" class="form-err"></p><button class="button primary">Sign in</button></form><small>Use the founder account created by your workspace administrator.</small></div></main></div>'}
 function projectsPage(){
  const back=projects.find(p=>p.id===lastProject)||projects[0];
- return '<div class="project-shell">'+topBar((back?'<a class="button plain small" href="'+dest(back.id)+'">'+icon('inbox',16)+' Back to inbox</a>':'')+'<button class="button plain small" data-act="logout">Sign out</button>')+'<main id="main" class="setup projects-page"><div class="kicker">WORKSPACE</div><h1>Projects</h1><p>'+(mailEnabled?'Each project has a private support desk and a separate mailbox. Choose where to work.':'Each project has a private support desk. Mail is not yet available in this Atlas-backed workspace.')+'</p><button class="button primary project-create" data-act="new-project">'+icon('plus',18)+' New project</button><section class="project-grid" aria-label="Project mailboxes">'+(projectError?'<p class="notice" role="alert">'+esc(projectError)+' <button class="textbtn" data-act="retry">Try again</button></p>':!projects.length?'<div class="project-card"><span class="feature-icon">'+icon('inbox',21)+'</span><div><h2>No projects yet</h2><p>'+(mailEnabled?'Create a project to open its Support Desk and Mail.':'Create a project to open its private Support Desk.')+'</p></div></div>':projects.map(p=>'<article class="project-card"><span class="feature-icon">'+icon('inbox',21)+'</span><div><h2>'+esc(p.name)+'</h2><p>'+esc(p.origin||'No website origin configured')+'</p></div><div class="project-actions"><a class="button plain small" href="'+dest(p.id)+'">Open Support Desk</a>'+(mailEnabled?'<a class="button plain small" href="'+dest(p.id,'mail/inbox')+'">Open Mail</a>':'<span class="button plain small" aria-disabled="true">Mail unavailable</span>')+'<button class="button plain small" data-edit="'+esc(p.id)+'">Edit project</button></div></article>').join(''))+'</section></main></div>'
+ return '<div class="project-shell">'+topBar((back?'<a class="button plain small" href="'+dest(back.id)+'">'+icon('inbox',16)+' Back to inbox</a>':'')+'<button class="button plain small" data-act="logout">Sign out</button>')+'<main id="main" class="setup projects-page"><div class="kicker">WORKSPACE</div><h1>Projects</h1><p>'+(mailEnabled?'Each project has a private support desk and a separate mailbox. Choose where to work.':'Each project has a private support desk. Mail is not yet available in this Atlas-backed workspace.')+'</p><button class="button primary project-create" data-act="new-project">'+icon('plus',18)+' New project</button>'+projectFilter()+'<section class="project-grid" aria-label="Project mailboxes">'+projectCards()+'</section></main></div>'
+}
+function matchingProjects(){
+ const q=projectQuery.trim().toLowerCase();
+ return projects.filter(p=>(p.name+'\n'+(p.origin||'')).toLowerCase().includes(q))
+}
+function projectCount(){return projectQuery.trim()?'Showing '+matchingProjects().length+' of '+projects.length+' projects':''}
+function projectFilter(){
+ if(!projects.length)return '';
+ return '<div class="project-filter" role="search"><label for="project-search">Search projects</label><input id="project-search" type="search" maxlength="200" autocomplete="off" placeholder="Name or website" value="'+esc(projectQuery)+'"><button class="button plain small" id="project-clear" data-act="clear-projects"'+(projectQuery?'':' hidden')+'>Clear search</button><p id="project-count" role="status">'+projectCount()+'</p></div>'
+}
+function projectCards(){
+ if(projectError)return '<p class="notice" role="alert">'+esc(projectError)+' <button class="textbtn" data-act="retry">Try again</button></p>';
+ if(!projects.length)return '<div class="project-card"><span class="feature-icon">'+icon('inbox',21)+'</span><div><h2>No projects yet</h2><p>'+(mailEnabled?'Create a project to open its Support Desk and Mail.':'Create a project to open its private Support Desk.')+'</p></div></div>';
+ const found=matchingProjects();
+ if(!found.length)return '<div class="project-card"><span class="feature-icon">'+icon('search',21)+'</span><div><h2>No matching projects</h2><p>No project name or website matches “'+esc(projectQuery.trim())+'”.</p></div></div>';
+ return found.map(p=>'<article class="project-card"><span class="feature-icon">'+icon('inbox',21)+'</span><div><h2>'+esc(p.name)+'</h2><p>'+esc(p.origin||'No website origin configured')+'</p></div><div class="project-actions"><a class="button plain small" href="'+dest(p.id)+'">Open Support Desk</a>'+(mailEnabled?'<a class="button plain small" href="'+dest(p.id,'mail/inbox')+'">Open Mail</a>':'<span class="button plain small" aria-disabled="true">Mail unavailable</span>')+'<button class="button plain small" data-edit="'+esc(p.id)+'">Edit project</button></div></article>').join('')
+}
+function filterProjects(text){
+ projectQuery=text;
+ root.querySelector('.project-grid').innerHTML=projectCards();
+ document.getElementById('project-count').textContent=projectCount();
+ document.getElementById('project-clear').hidden=!text
+}
+function clearProjects(){
+ const input=document.getElementById('project-search');
+ input.value='';
+ filterProjects('');
+ input.focus()
 }
 function edit(trigger,id){
  const p=projects.find(x=>x.id===id);
@@ -263,7 +291,7 @@ async function signout(button){
 }
 document.addEventListener('submit',e=>{if(['login','project-form','reply','move-ticket'].includes(e.target.id)){e.preventDefault();saveForm(e.target)}});
 document.addEventListener('change',e=>{if(e.target.id==='project-switch')go(dest(e.target.value,space))});
-document.addEventListener('input',e=>{if(e.target.id==='reply-text'&&data){const mode=e.target.form.dataset.mode;drafts.set(draftKey(pid,data.id,mode),e.target.value);return}if(e.target.id!=='search')return;query=e.target.value;offset=0;clearTimeout(searchTimer);++listRun;++detailRun;selected='';data=null;listBusy=true;listError=detailError='';rows=[];hasMore=false;reading=false;paintList();paintReader();searchTimer=setTimeout(()=>loadList(),170)});
+document.addEventListener('input',e=>{if(e.target.id==='project-search'){filterProjects(e.target.value);return}if(e.target.id==='reply-text'&&data){const mode=e.target.form.dataset.mode;drafts.set(draftKey(pid,data.id,mode),e.target.value);return}if(e.target.id!=='search')return;query=e.target.value;offset=0;clearTimeout(searchTimer);++listRun;++detailRun;selected='';data=null;listBusy=true;listError=detailError='';rows=[];hasMore=false;reading=false;paintList();paintReader();searchTimer=setTimeout(()=>loadList(),170)});
 document.addEventListener('click',async e=>{
  const link=e.target.closest('a[href^="#"]');
  if(drawer&&link&&link.hash===location.hash){root.querySelector('.close-nav')?.click();return}
@@ -283,6 +311,7 @@ document.addEventListener('click',async e=>{
   case 'retry':await navigate();break;
   case 'retry-detail':await openThread(selected,reading);break;
   case 'clear-search':await clearSearch();break;
+  case 'clear-projects':clearProjects();break;
   case 'refresh':await loadList(true);break;
   case 'prev':offset=Math.max(0,offset-pageSize);await loadList();break;
   case 'next':offset+=pageSize;await loadList();break;
