@@ -152,6 +152,32 @@ If your site has CSP, permit the specific GrowthSent service origin in
 launcher stylesheet; don't disable your existing CSP. The widget communicates
 with GrowthSent from inside its own iframe.
 
+To run the same checks from a terminal or script, use the `verify` command.
+Add the optional `--check` flag to make its exit status reflect the result:
+
+```sh
+export PYTHONPATH="/absolute/path/GrowthSent"
+/absolute/path/GrowthSent/.venv/bin/python -m growthsent_mcp \
+  --repo /absolute/path/founder-app \
+  --app-origin https://www.example.com \
+  --service-origin https://www.growthsent.com/p/PROJECT_ID \
+  verify --mode overlay --check
+```
+
+| Exit status | Meaning with `--check` |
+| --- | --- |
+| `0` | `ready_for_site_test` is `true`. |
+| `1` | `ready_for_site_test` is `false` (JSON on stdout), or verification could not be completed (message on stderr, no JSON). |
+| `2` | The command arguments are invalid. |
+
+The JSON output is the same with or without `--check`. Without the flag, a
+completed verification exits `0` even when `ready_for_site_test` is `false`.
+
+Exit status `0` does **not** verify real-site delivery. The command never opens
+your website, so it cannot tell whether the change is deployed, your CSP
+permits the widget or the widget renders. It also does not check a custom
+support domain used by `overlay_and_page`. Complete the steps below as well.
+
 Rebuild/redeploy the founder app by its normal process. Visit the registered
 site, open Support, create a **synthetic** ticket, reply from the correct
 project’s support desk, then confirm the reply from the visitor side. Unknown

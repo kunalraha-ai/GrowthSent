@@ -96,3 +96,30 @@ test('character counters derive from maxlength, track input and reset',async()=>
  assert.equal(x.el('body-count').textContent,'0 / 8000');
  assert.equal(x.el('compose').hidden,false);
 });
+
+test('a 429 keeps the guest draft and waits for an explicit retry of the same operation', async () => {
+  let retry = false;
+  const x = harness({fetch: () => retry
+    ? ok({thread, access_token: KEY})
+    : {ok: false, status: 429}
+  });
+  const draft = {name: 'Test Visitor', subject: 'Test order', body: 'Can I change the delivery date?'};
+  for (const [id, value] of Object.entries(draft)) x.el(id).value = value;
+  const submit = () => x.el('createForm').events.submit({preventDefault() {}});
+
+  submit();
+  await wait(() => x.el('error').textContent === 'Too many requests. Wait a moment and try again.');
+  assert.equal(x.calls.length, 1);
+  for (const [id, value] of Object.entries(draft)) assert.equal(x.el(id).value, value);
+
+  retry = true;
+  submit();
+  await wait(() => x.el('notice').textContent?.startsWith('Message sent'));
+  assert.deepEqual(x.calls.map(([url]) => url), ['api/requests', 'api/requests']);
+  const [[, first], [, second]] = x.calls;
+  assert.equal(second.body, first.body);
+  for (const header of ['Idempotency-Key', 'X-GrowthSent-Recovery']) {
+    assert.ok(first.headers[header]);
+    assert.equal(second.headers[header], first.headers[header]);
+  }
+});

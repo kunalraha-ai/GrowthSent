@@ -50,6 +50,50 @@ def setup(tmp_path):
         yield tmp_path,app,a,b,p,p2,mail
 
 
+def test_csv_preview_and_confirm(setup, monkeypatch):
+    _, app, a, b, p, p2, _ = setup
+    path = P + f"/projects/{p}/mail/tools/contacts"
+    existing = {"name": "Original", "email": "a@fixture.test"}
+    ok(req(a, "POST", path, existing))
+    body = {"text": '\ufeffemail,name\r\na@Fixture.TEST,Other\r\nA@fixture.test,"Zoë, QA"\r\n'
+                    'A@fixture.test,Repeat\r\nbad,Invalid\r\nwrong\r\nb@fixture.test,B\r\nc@fixture.test,C'}
+    assert req(b, "POST", path + "/preview", body).status_code == 404
+    rows = ok(req(a, "POST", path + "/preview", body))["rows"]
+    assert [r["status"] for r in rows] == [
+        "duplicate", "ready", "duplicate", "invalid", "invalid", "ready", "ready"]
+    assert rows[1]["name"] == "Zoë, QA"
+    assert len(ok(a.get(path))["contacts"]) == 1
+    batch = {"contacts": [{"name": r["name"], "email": r["email"]}
+                          for r in rows if r["status"] == "ready"]}
+    assert req(a, "POST", path + "/import", batch).status_code == 422
+    batch["confirm"] = False
+    assert req(a, "POST", path + "/import", batch).status_code == 422
+    batch["confirm"] = True
+    assert req(b, "POST", path + "/import", batch).status_code == 404
+    # Another editor saves one of the proposed addresses before confirmation.
+    ok(req(a, "POST", path, {"name": "Concurrent", "email": "b@fixture.test"}))
+    monkeypatch.setitem(LIMITS, "contacts", 3)
+    result = ok(req(a, "POST", path + "/import", batch))
+    assert [r["status"] for r in result["rows"]] == ["added", "duplicate", "limit"]
+    assert [r["status"] for r in ok(req(a, "POST", path + "/import", batch))["rows"]] == [
+        "duplicate", "duplicate", "limit"]
+    assert {r["name"] for r in ok(a.get(path))["contacts"]} == {"Original", "Concurrent", "Zoë, QA"}
+    assert not ok(b.get(P + f"/projects/{p2}/mail/tools/contacts"))["contacts"]
+
+
+def test_contact_csv_bounds_and_validation(setup):
+    _, _, a, _, p, _, _ = setup
+    path = P + f"/projects/{p}/mail/tools/contacts"
+    for text in ["email,name", "name,name\na,b", 'name,email\n"unfinished',
+                 "name,email\n" + "a,a@b.test\n" * 101, "name,email\n" + "é" * 33000]:
+        assert req(a, "POST", path + "/preview", {"text": text}).status_code == 422
+    result = ok(req(a, "POST", path + "/import", {
+        "confirm": True, "contacts": [{"name": " ", "email": "bad@fixture.test"},
+                                       {"name": "A", "email": "broken"}]}))
+    assert [r["status"] for r in result["rows"]] == ["invalid", "invalid"]
+    assert not ok(a.get(path))["contacts"]
+
+
 def test_project_contacts_templates_signatures(setup):
     root,app,a,b,p,p2,mail=setup
     base=P+f"/projects/{p}/mail/tools"
@@ -209,6 +253,12 @@ def test_native_settings_and_memberships_sequential_mongo_double():
             if not d:raise KeyError
             return {"id":mid,"text":"preview","folder":"inbox","attachments":[]}
     tools=ProductivityStore(Mail(),Storage())
+    rows = [{"name": "Ada", "email": "ada@fixture.test"}]
+    assert tools.import_contacts("one", rows)["rows"][0]["status"] == "ready"
+    assert not tools.items("one", "contacts")
+    assert tools.import_contacts("one", rows, confirm=True)["rows"][0]["status"] == "added"
+    assert tools.import_contacts("one", rows, confirm=True)["rows"][0]["status"] == "duplicate"
+    assert not tools.items("two", "contacts")
     mid=uuid4().hex
     Storage.db.mail_items.insert_one({"_id":mid,"id":mid,"project_id":"one","folder":"inbox","preview":"preview","text":"full","attachments":[]})
     label=tools.save("one","labels",{"name":"Investors"})["id"]
