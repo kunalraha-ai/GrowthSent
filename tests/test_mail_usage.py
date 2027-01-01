@@ -127,3 +127,27 @@ def test_folder_counts_api_auth_isolation_and_errors(users):
         assert "folders" not in broken.json()
     finally:
         founder.app.state.mail_store = original_store
+
+
+def test_queued_bytes_updates_after_cancelling_queued_message(users):
+    data, founder, other, pid, url, other_url = users
+    provision(data, founder, pid, url)
+    read = lambda target=url: json_ok((founder if target == url else other).get(target + '/storage'))
+
+    first = json_ok(put(founder, url + '/send', **send_fields(subject='First queued')))['delivery']
+    after_first = read()['queued_bytes']
+    assert after_first > 0
+
+    second = json_ok(put(founder, url + '/send', **send_fields(subject='Second queued', idempotency_key='qa-second-submission')))['delivery']
+    after_second = read()['queued_bytes']
+    assert after_second > after_first
+
+    assert read(other_url)['queued_bytes'] == 0
+    assert json_ok(put(founder, f"{url}/outbox/{first['id']}/cancel"))['delivery']['status'] == 'cancelled'
+
+    after_cancel = read()['queued_bytes']
+    assert 0 < after_cancel < after_second
+    assert after_cancel == after_second - after_first
+    assert any(item['id'] == second['id'] and item['status'] == 'queued'
+               for item in json_ok(founder.get(url + '/outbox'))['deliveries'])
+    assert read(other_url)['queued_bytes'] == 0
