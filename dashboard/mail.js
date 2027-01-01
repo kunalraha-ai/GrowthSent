@@ -230,14 +230,15 @@ async function importContacts(c){
 function mailToolsPage(){
  const c=mail,k=Object.hasOwn(toolTitles,c.tab)?c.tab:'contacts',list=c.tools[k],editing=c.toolEdit||{};
  const current=Array.isArray(list)?list.find(x=>String(x.id||x.address)===String(editing[k]||'')):null;
+ const copying=k==='templates'?c.toolCopy:null;
  let editor='';
  if(Array.isArray(list)&&(k!=='signatures'||c.boxes.length)){
-  const x=current||{},input=(field,title,limit,required=true,type='text')=>'<label>'+title+'<input name="'+field+'" type="'+type+'" maxlength="'+limit+'" value="'+esc(x[field]||'')+'" '+(required?'required':'')+'></label>';
+  const x=current||copying||{},input=(field,title,limit,required=true,type='text')=>'<label>'+title+'<input name="'+field+'" type="'+type+'" maxlength="'+limit+'" value="'+esc(x[field]||'')+'" '+(required?'required':'')+'></label>';
   const area=(field,title,limit)=>'<label>'+title+'<textarea rows="3" name="'+field+'" maxlength="'+limit+'" required>'+esc(x[field]||'')+'</textarea></label>';
   const fields=k==='contacts'?input('name','Name',120)+input('email','Email address',254,true,'email'):k==='labels'?input('name','Label name',48):k==='templates'?input('name','Template name',80)+input('subject','Subject',512,false)+area('body','Message',16000):'<label>Sending address<select name="address" '+(current?'disabled':'')+'>'+[...c.boxes,...c.aliases].map(a=>opt(a.address,a.address,a.address===x.address)).join('')+'</select></label>'+area('text','Plain-text signature',4000);
-  editor='<form id="mail-tool-edit" class="mail-form mail-tool-edit" data-kind="'+k+'" data-key="'+esc(current?.id||current?.address||'')+'"><h3>'+(current?'Edit ':'Add ')+toolOne[k]+'</h3>'+fields+'<div class="mail-inline"><button class="button primary small">Save '+toolOne[k]+'</button>'+(current?mbtn('cancel-tool','Cancel edit'):'')+'</div><p class="form-err" role="alert"></p></form>'
+  editor='<form id="mail-tool-edit" class="mail-form mail-tool-edit" data-kind="'+k+'" data-key="'+esc(current?.id||current?.address||'')+'"><h3>'+(current?'Edit ':copying?'Duplicate ':'Add ')+toolOne[k]+'</h3>'+fields+'<div class="mail-inline"><button class="button primary small">Save '+toolOne[k]+'</button>'+(current||copying?mbtn('cancel-tool',copying?'Cancel duplicate':'Cancel edit'):'')+'</div><p class="form-err" role="alert"></p></form>'
  }
- const rows=Array.isArray(list)?list.map(x=>{const key=esc(x.id||x.address);return '<li><div><strong>'+esc(x.name||x.address)+'</strong><p>'+esc(k==='contacts'?x.email:k==='templates'?x.subject:k==='signatures'?x.text:'Project mail label')+'</p></div><div class="mail-inline"><button type="button" class="button plain small" data-tool-edit="'+key+'" aria-label="Edit '+esc(x.name||x.address)+'">Edit</button><button type="button" class="button plain small" data-tool-delete="'+key+'" aria-label="Remove '+esc(x.name||x.address)+'">Remove</button></div></li>'}).join(''):'';
+ const rows=Array.isArray(list)?list.map(x=>{const key=esc(x.id||x.address);return '<li><div><strong>'+esc(x.name||x.address)+'</strong><p>'+esc(k==='contacts'?x.email:k==='templates'?x.subject:k==='signatures'?x.text:'Project mail label')+'</p></div><div class="mail-inline"><button type="button" class="button plain small" data-tool-edit="'+key+'" aria-label="Edit '+esc(x.name||x.address)+'">Edit</button>'+(k==='templates'?'<button type="button" class="button plain small" data-tool-duplicate="'+key+'" aria-label="Duplicate '+esc(x.name||x.address)+'">Duplicate</button>':'')+'<button type="button" class="button plain small" data-tool-delete="'+key+'" aria-label="Remove '+esc(x.name||x.address)+'">Remove</button></div></li>'}).join(''):'';
  return '<main id="main" class="setup mail-settings"><div class="kicker">PROJECT MAIL</div><h1>Mail tools</h1><p>Your address book, reusable writing, and labels stay in this project.</p><nav class="mail-tabs" aria-label="Organizer sections">'+Object.entries(toolTitles).map(([key,title])=>'<button type="button" '+(key===k?'aria-current="page"':'')+' data-tool-tab="'+key+'">'+title+'</button>').join('')+'</nav><section class="setup-card mail-tool-card"><h2>'+toolTitles[k]+'</h2>'+(Array.isArray(list)?(k==='contacts'?contactImportPanel(c)+'<form id="mail-contact-search" class="mail-inline"><label>Find contact<input type="search" name="q" maxlength="120" value="'+esc(c.contactQuery||'')+'"></label><button class="button plain small">Find</button><button type="button" class="button plain small" data-mail-act="export-contacts"'+(list.length?'':' disabled')+'>'+(c.contactQuery?'Export filtered CSV':'Export CSV')+'</button><p class="form-err" role="alert"></p></form><p class="mail-note">'+(c.contactQuery?'Exports the currently filtered contacts shown below':'Exports the currently displayed contacts')+' as a local CSV file.</p>':'')+(rows?'<ul class="mail-records">'+rows+'</ul>':'<p class="mail-tool-empty">'+(k==='signatures'&&!c.boxes.length?'Add a mailbox in Mail settings before setting a signature.':'No '+toolTitles[k].toLowerCase()+(k==='contacts'&&c.contactQuery?' match this search.':' yet.'))+'</p>')+editor:'<p role="status">'+(c.busy?'Loading…':'This server did not return '+toolTitles[k].toLowerCase()+'.')+'</p>'+(!c.busy?mbtn('refresh','Retry') :''))+'</section></main>'
 }
 async function saveToolForm(f,fd,c){
@@ -245,13 +246,13 @@ async function saveToolForm(f,fd,c){
  const names={contacts:['name','email'],signatures:['address','text'],templates:['name','subject','body'],labels:['name']}[kind];
  const body=Object.fromEntries(names.map(n=>[n,String(n==='address'&&key?key:fd.get(n)||'').trim()]));
  await api(mailPath('/tools/'+kind+(key&&kind!=='signatures'?'/'+enc(key):'')),{method:key||kind==='signatures'?'PUT':'POST',body});
- if(!liveMail(c))return;c.toolEdit={};c.contactQuery='';notify('Saved '+toolOne[kind]+'.');await refreshMail()
+ if(!liveMail(c))return;c.toolEdit={};c.toolCopy=null;c.contactQuery='';notify('Saved '+toolOne[kind]+'.');await refreshMail()
 }
 async function deleteTool(c,key){
  const kind=c.tab||'contacts',list=c.tools[kind]||[],item=list.find(x=>(x.id||x.address)===key);
  if(!item||!confirm('Remove '+toolOne[kind]+' “'+(item.name||item.address)+'” from this project?'))return;
  await api(mailPath('/tools/'+kind+(kind==='signatures'?'':'/'+enc(key))),{method:'DELETE',...(kind==='signatures'?{body:{address:key}}:{})});
- if(!liveMail(c))return;c.toolEdit={};c.contactQuery='';notify('Removed '+toolOne[kind]+'.');await refreshMail()
+ if(!liveMail(c))return;c.toolEdit={};c.toolCopy=null;c.contactQuery='';notify('Removed '+toolOne[kind]+'.');await refreshMail()
 }
 function fillCompose(t,form){
  if(!form||form._mailContext!==mail)return;
@@ -420,10 +421,11 @@ async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;c
  el.disabled=true;
  if(act==='cancel-import'){if(!c.importing){c.contactPreview=null;paint()}return}
  if(act==='export-contacts'){exportContactsCsv(c);return}
- if(el.dataset.toolTab){c.tab=el.dataset.toolTab;c.toolEdit={};paint();return}
- if(el.dataset.toolEdit){c.toolEdit={[c.tab||'contacts']:el.dataset.toolEdit};paint();document.querySelector('#mail-tool-edit input:not([disabled]),#mail-tool-edit textarea')?.focus();return}
+ if(el.dataset.toolTab){c.tab=el.dataset.toolTab;c.toolEdit={};c.toolCopy=null;paint();return}
+ if(el.dataset.toolEdit){c.toolEdit={[c.tab||'contacts']:el.dataset.toolEdit};c.toolCopy=null;paint();document.querySelector('#mail-tool-edit input:not([disabled]),#mail-tool-edit textarea')?.focus();return}
+ if(el.dataset.toolDuplicate){const source=(c.tools.templates||[]).find(x=>x.id===el.dataset.toolDuplicate);if(!source)return;c.toolEdit={};c.toolCopy={name:'Copy of '+source.name,subject:source.subject,body:source.body};paint();document.querySelector('#mail-tool-edit input:not([disabled])')?.focus();return}
  if(el.dataset.toolDelete){await deleteTool(c,el.dataset.toolDelete);return}
- if(act==='cancel-tool'){c.toolEdit={};paint();return}
+ if(act==='cancel-tool'){c.toolEdit={};c.toolCopy=null;paint();return}
  if(act==='insert-signature'){const f=el.closest('form');if(!f||f._mailContext!==c)return;const sig=(c.tools.signatures||[]).find(s=>s.address===f.elements.from_address.value);if(!sig){formError(f,'No signature is saved for this sending address.');return}formError(f,'');const body=f.elements.body;if(!body.value.endsWith('\n-- \n'+sig.text))body.value+=(body.value?'\n\n':'')+'-- \n'+sig.text;body.focus();return}
  if(el.dataset.mailPreview!==undefined&&m){await previewPart(c,m,el.dataset.mailPreview,el);return}
  if(act==='thread'||act==='thread-more'){await showMailThread(m,act==='thread-more');return}
@@ -455,4 +457,4 @@ document.addEventListener('change',e=>{
  if(t.id==='mail-select-page'||t.dataset.selectMail){if(c.bulkBusy)return;if(t.id==='mail-select-page'){c.selected=new Set(t.checked?c.rows.map(m=>m.id):[])}else if(t.checked)c.selected.add(t.dataset.selectMail);else c.selected.delete(t.dataset.selectMail);c.bulkNote='';paint();document.getElementById('mail-select-page')?.focus();return}
  if(t.classList.contains('compose-contact')||t.classList.contains('compose-template'))fillCompose(t,t.closest('form'));
 });
-document.addEventListener('click',e=>{const el=e.target.closest('[data-mail-act],[data-mail-id],[data-disable-alias],[data-tool-tab],[data-tool-edit],[data-tool-delete],[data-mail-preview]');if(el)mailAction(el)});
+document.addEventListener('click',e=>{const el=e.target.closest('[data-mail-act],[data-mail-id],[data-disable-alias],[data-tool-tab],[data-tool-edit],[data-tool-duplicate],[data-tool-delete],[data-mail-preview]');if(el)mailAction(el)});

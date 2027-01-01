@@ -7,10 +7,10 @@ The sidebar-free Projects screen still has separate **Open Support Desk** and **
 From the integrated backend root, using the documented Python dependencies and Node 18+:
 
 ```sh
-GROWTHSENT_TEST_PRO_MAIL=1 python tests/run-dashboard-ui.py
+python tests/run-dashboard-ui.py
 ```
 
-The pro flag exercises the served dashboard controller against an authenticated, disposable FastAPI server and loopback SMTP. It exercises contacts, signatures, templates, labels, a bulk action, labeled messages, advanced search, project quotas, threads, reply-all recipient handling, forwarding and project isolation in addition to the original regressions. It uses a Node DOM shim, **not a browser**.
+The runner enables the mail tools acceptance flow by default; set `GROWTHSENT_TEST_PRO_MAIL=0` to skip it. The flow exercises the served dashboard controller against an authenticated, disposable FastAPI server and loopback SMTP. It exercises contacts, signatures, template duplication, labels, a bulk action, labeled messages, advanced search, project quotas, threads, reply-all recipient handling, forwarding and project isolation in addition to the original regressions. It uses a Node DOM shim, **not a browser**.
 
 For a rendered desktop/mobile acceptance test in an environment with Playwright and Chromium, run:
 
