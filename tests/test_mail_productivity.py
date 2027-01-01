@@ -126,6 +126,28 @@ def test_project_contacts_templates_signatures(setup):
     assert not ok(a.get(base+"/contacts"))["contacts"]
 
 
+def test_template_duplicate_uses_new_id_and_rejects_name_conflicts(setup):
+    root, _, a, _, p, _, _ = setup
+    path = P + f"/projects/{p}/mail/tools/templates"
+    original_fields = {"name": "Grant follow-up", "subject": "Clarification",
+                       "body": "Here are the details.\nThank you."}
+    original = ok(req(a, "POST", path, original_fields))["template"]
+
+    conflict = req(a, "POST", path, original_fields)
+    assert conflict.status_code == 422
+    assert ok(a.get(path))["templates"] == [original]
+
+    duplicate_fields = {**original_fields, "name": "Grant follow-up copy"}
+    duplicate = ok(req(a, "POST", path, duplicate_fields))["template"]
+    assert duplicate["id"] != original["id"]
+    assert {key: duplicate[key] for key in ("name", "subject", "body")} == duplicate_fields
+    assert ok(a.get(path))["templates"] == [original, duplicate]
+
+    from growthsent_workspace.mail_store import MailStore
+    persisted = ProductivityStore(MailStore(root)).items(p, "templates")
+    assert persisted == [original, duplicate]
+
+
 def test_contact_search_and_alphabetical_sorting(setup):
     _,_,a,_,p,_,_=setup
     base=P+f"/projects/{p}/mail/tools/contacts"
