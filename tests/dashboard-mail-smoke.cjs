@@ -106,6 +106,8 @@ await nav(url+'inbox');assertCount('inbox',2,2);await save(form('mail-search',{q
 const received=html.match(/<time datetime="([^"]+)">Received ([^<]+)<\/time>/);assert.ok(received);assert.equal(new Date(received[1]).toISOString(),received[1]);assert.doesNotMatch(html,/Invalid Date/);
 assert.match(run("mailTime({direction:'outbound',sent_at:'2026-01-02T03:04:05Z',created_at:'2026-01-03T00:00:00Z'})"),/^<time datetime="2026-01-02T03:04:05\.000Z">Sent /);
 assert.match(run("mailTime({direction:'outbound',sent_at:'not a date',created_at:'2026-01-03T00:00:00Z'})"),/^<time datetime="2026-01-03T00:00:00\.000Z">Saved /);
+assert.match(run("mailTime({direction:'outbound',sent_at:8640000000001,created_at:'2026-01-03T00:00:00Z'})"),/^<time datetime="2026-01-03T00:00:00\.000Z">Saved /);
+assert.equal(run("mailTime({direction:'inbound',created_at:8640000000001})"),'');
 assert.equal(run("mailTime({direction:'inbound',created_at:'not a date'})"),'');
 assert.equal(run("mailTime({direction:'draft'})"),'');
 sandbox.copied=[];sandbox.navigator={clipboard:{writeText:async t=>{sandbox.copied.push(t)}}};

@@ -33,7 +33,7 @@ const mbtn=(act,title,primary=false)=>'<button type="button" class="button '+(pr
 const mlink=(folder,title)=>'<a class="button plain small" href="'+mh(folder)+'">'+esc(title)+'</a>';
 function safeTime(s){return when(typeof s==='number'?s*1000:s)}
 function mailTime(m){
- const stamp=v=>{if(typeof v==='number')return Number.isFinite(v)?new Date(v*1000):null;if(typeof v!=='string'||!v.trim())return null;const d=new Date(v);return Number.isNaN(+d)?null:d};
+ const stamp=v=>{const d=typeof v==='number'?(Number.isFinite(v)?new Date(v*1000):null):typeof v==='string'&&v.trim()?new Date(v):null;return d&&!Number.isNaN(+d)?d:null};
  const sent=m.direction==='outbound'?stamp(m.sent_at):null,date=sent||stamp(m.created_at);
  if(!date)return '';
  const label=sent?'Sent':m.direction==='inbound'?'Received':'Saved';
