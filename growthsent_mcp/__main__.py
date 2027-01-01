@@ -380,6 +380,23 @@ def run_mcp(cfg: Settings, allow_apply: bool):
     mcp.run(transport="stdio")
 
 
+def format_scan_summary(result: dict[str, Any]) -> str:
+    """Render a concise human-readable summary of a read-only scan result."""
+    lines = [
+        f"Framework: {result['framework']}",
+        f"Target: {result['target']}",
+        f"Spaces: {', '.join(result['spaces'])}",
+        "Rules:",
+    ]
+    for rule in result["rules"]:
+        lines.append(f"  {rule['prefix']} -> {rule['space']}")
+    if result["framework"] == "static":
+        lines.append("Limitations: static HTML mounts on index.html only; other documents are not inferred as routes.")
+    else:
+        lines.append("Limitations: read-only route filename scan only; dynamic segments, API routes, and project code are ignored.")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repo", required=True, help="The one founder repo you authorize.")
@@ -387,7 +404,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--app-origin", default="http://127.0.0.1:3000")
     p.add_argument("--service-origin", default="http://127.0.0.1:8011")
     commands = p.add_subparsers(dest="command", required=True)
-    for name in ("scan", "prepare", "serve", "owner-token","save-grant","plan-remove"):
+    scan_parser = commands.add_parser("scan")
+    scan_parser.add_argument("--format", choices=["json", "summary"], default="json")
+    for name in ("prepare", "serve", "owner-token","save-grant","plan-remove"):
         commands.add_parser(name)
     commands.add_parser("plan").add_argument("--mode", choices=["overlay","overlay_and_page"])
     apply = commands.add_parser("apply")
@@ -423,7 +442,10 @@ def main(argv: list[str] | None = None) -> int:
                 choose_plan(cfg,args.mode) if args.command == "plan" else
                 initialize(cfg) if args.command == "prepare" else authorised_apply(cfg,args.fingerprint,args.mode)
             )
-            print(json.dumps(result,indent=2,ensure_ascii=False))
+            if args.command == "scan" and args.format == "summary":
+                print(format_scan_summary(result))
+            else:
+                print(json.dumps(result,indent=2,ensure_ascii=False))
             if args.command == "verify" and args.check and not result["ready_for_site_test"]:
                 return 1
         return 0
