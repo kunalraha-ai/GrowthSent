@@ -103,6 +103,13 @@ const longAddr='very-long-unbroken-sender-local-part@extremely-long-example-doma
 const seed='import smtplib,sys; from email.message import EmailMessage\nwith smtplib.SMTP("127.0.0.1",int(sys.argv[1]),local_hostname="ui.test") as s:\n m2=EmailMessage(); m2["From"]=sys.argv[2]; m2["To"]="bugs@studio.test"; m2["Subject"]="Long sender note"; m2.set_content("Second sender body."); s.send_message(m2)\n m=EmailMessage(); m["From"]="guest@fixture.test"; m["To"]="bugs@studio.test"; m["Subject"]="Synthetic customer note"; m.set_content("Synthetic request for support."); m.add_attachment(b"fixture bytes",maintype="application",subtype="octet-stream",filename="receipt.txt"); s.send_message(m)';
 python('-c',seed,process.env.GROWTHSENT_TEST_SMTP,longAddr);
 await nav(url+'inbox');assertCount('inbox',2,2);await save(form('mail-search',{q:'Long sender'}));const longMid=run('mail.rows[0].id');await act('',{mailId:longMid});assert.match(html,/class="author mail-author"/);assert.match(html,new RegExp(longAddr.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+const received=html.match(/<time datetime="([^"]+)">Received ([^<]+)<\/time>/);assert.ok(received);assert.equal(new Date(received[1]).toISOString(),received[1]);assert.doesNotMatch(html,/Invalid Date/);
+assert.match(run("mailTime({direction:'outbound',sent_at:'2026-01-02T03:04:05Z',created_at:'2026-01-03T00:00:00Z'})"),/^<time datetime="2026-01-02T03:04:05\.000Z">Sent /);
+assert.match(run("mailTime({direction:'outbound',sent_at:'not a date',created_at:'2026-01-03T00:00:00Z'})"),/^<time datetime="2026-01-03T00:00:00\.000Z">Saved /);
+assert.match(run("mailTime({direction:'outbound',sent_at:8640000000001,created_at:'2026-01-03T00:00:00Z'})"),/^<time datetime="2026-01-03T00:00:00\.000Z">Saved /);
+assert.equal(run("mailTime({direction:'inbound',created_at:8640000000001})"),'');
+assert.equal(run("mailTime({direction:'inbound',created_at:'not a date'})"),'');
+assert.equal(run("mailTime({direction:'draft'})"),'');
 sandbox.copied=[];sandbox.navigator={clipboard:{writeText:async t=>{sandbox.copied.push(t)}}};
 await act('copy-sender');assert.deepEqual(sandbox.copied,[longAddr]);await act('read');assertCount('inbox',2,1);
 await save(form('mail-search',{q:'customer'}));const mid=run('mail.rows[0].id');await act('',{mailId:mid});assert.match(html,/SENDER UNVERIFIED/);assert.match(html,/data-mail-act="copy-sender"/);assert.match(html,/Copy address/);await act('copy-sender');assert.deepEqual(sandbox.copied,[longAddr,'guest@fixture.test']);assert.match(notices.at(-1),/Sender address copied to clipboard/);sandbox.navigator={clipboard:{writeText:async()=>{throw new Error('denied')}}};await act('copy-sender');assert.match(notices.at(-1),/Copy failed\. Select the text and copy it manually\./);
@@ -147,10 +154,10 @@ assert.match(html,/Nothing in Drafts yet/);
 await nav(url+'inbox');
 
 const composeValues={from_address:'owner@studio.test',to:'guest@fixture.test',subject:'Draft subject',body:'Draft text'};
-await save(form('mail-compose',composeValues,{dataset:{mode:'new'}}),'draft');await nav(url+'drafts');assertCount('drafts',1,0);const draft=run('mail.rows[0].id');await act('',{mailId:draft});assert.match(html,/Draft subject/);
+await save(form('mail-compose',composeValues,{dataset:{mode:'new'}}),'draft');await nav(url+'drafts');assertCount('drafts',1,0);const draft=run('mail.rows[0].id');await act('',{mailId:draft});assert.match(html,/Draft subject/);assert.match(html,/<time datetime="[^"]+">Saved /);
 const source=run('mail.detail');await save(form('mail-compose',{...composeValues,body:'Updated draft'},{_original:source,dataset:{mode:'edit'}}),'draft');assertCount('drafts',1,0);await act('',{mailId:draft});assert.match(html,/Updated draft/);await act('send-draft');await nav(url+'outbox');assert.equal(run('mail.rows.length'),1);assertCount('sent',0,0);assertNoBadge('outbox');await act('',{mailId:run('mail.rows[0].id')});assert.match(html,/Queued/);await act('cancel-send');assert.match(html,/Cancelled/);
 await nav(url+'inbox');const direct=form('mail-compose',{...composeValues,subject:'Capture me'},{dataset:{mode:'new'}});await save(direct,'send');await nav(url+'outbox');assert.equal(run('mail.rows.length'),2);assertCount('sent',0,0);assertNoBadge('outbox');
-python('-m','growthsent_workspace.mail_outbound','--data-dir',dataDir,'--limit','10');await act('refresh');assert.match(html,/Accepted locally/);assertCount('sent',1,0);await nav(url+'sent');assert.match(html,/Capture me/);
+python('-m','growthsent_workspace.mail_outbound','--data-dir',dataDir,'--limit','10');await act('refresh');assert.match(html,/Accepted locally/);assertCount('sent',1,0);await nav(url+'sent');assert.match(html,/Capture me/);await act('',{mailId:run('mail.rows[0].id')});assert.match(html,/<time datetime="[^"]+">(?:Sent|Saved) /);
 // Unavailable states: HTTP 503, malformed payload (missing key / negative / non-integer), and failed post-mutation refresh.
 const jsonResp=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
 folderOverride=async()=>jsonResp(503,{detail:'Mail storage is unavailable'});
