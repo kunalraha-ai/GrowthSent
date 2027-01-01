@@ -163,3 +163,36 @@ test('clipboard rejection selects the shown link and asks for a manual copy', as
   assert.equal(x.el('error').textContent, '');
   assert.notEqual(x.el('notice').textContent, 'Private link copied.');
 });
+
+test('space hint describes selected topic and updates on route or manual change without touching drafts',()=>{
+ let messageHandler;
+ const els=new Map();
+ function el(id){
+  if(els.has(id))return els.get(id);
+  const n={value:'',options:[],events:{},hidden:false,dataset:{},style:{},textContent:'',append(){},setAttribute(){},focus(){},select(){},reset(){},replaceChildren(...c){this.options=c;},addEventListener(k,f){(this.events[k]=this.events[k]||[]).push(f);},dispatch(k){for(const f of this.events[k]||[])f();},click(){for(const f of this.events.click||[])f({preventDefault(){}});}};
+  els.set(id,n);return n;
+ }
+ const window={addEventListener(k,f){if(k==='message')messageHandler=f;},open:()=>({opener:{},location:{replace(){}},close(){}})};
+ const parent={postMessage(){}};
+ const ctx={window,parent,URL,URLSearchParams,Intl,crypto:webcrypto,TextEncoder,fetch:async()=>ok({}),
+  location:{pathname:'/p/demo/widget',origin:'http://127.0.0.1:8011',search:'?spaces=general,apps,billing,privacy,bugs,unknown&space=unsupported',hash:''},
+  sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},
+  history:{replaceState(){}},
+  document:{getElementById:el,querySelector:()=>({dataset:{expandOrigin:'',parentOrigin:'http://127.0.0.1:3000'}}),querySelectorAll:()=>[],addEventListener(){},createElement:()=>el(Symbol())}};
+ vm.runInNewContext(script,ctx);
+ // Unsupported initial space falls back to general and shows its description.
+ assert.equal(el('space').value,'general');
+ assert.match(el('spaceHint').textContent,/Questions, feedback/);
+ // Untouched form updates when routed to another supported space.
+ messageHandler({source:parent,origin:'http://127.0.0.1:3000',data:{type:'growthsent:route',context:{spaces:'general,apps,billing,privacy,bugs',space:'billing'}}});
+ assert.equal(el('space').value,'billing');
+ assert.match(el('spaceHint').textContent,/Plans, invoices/);
+ // Manual selection updates hint without overwriting drafts.
+ el('subject').value='Keep me';
+ el('body').value='My draft';
+ el('space').value='bugs';
+ el('space').dispatch('change');
+ assert.match(el('spaceHint').textContent,/Unexpected errors/);
+ assert.equal(el('subject').value,'Keep me');
+ assert.equal(el('body').value,'My draft');
+});

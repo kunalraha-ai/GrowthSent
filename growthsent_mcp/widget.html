@@ -11,7 +11,7 @@
 <p id="expandBar" class="expand-bar" hidden><a id="expand" target="_blank" rel="noopener noreferrer">Open full support page (new tab)</a></p>
 <header><span class="brand" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 5h16v11H9l-5 4V5zM8 9h8" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg></span> GrowthSent <span aria-hidden="true">/</span> Support<button id="closeWidget" type="button" hidden aria-label="Close support panel">Close</button></header>
 <section id="compose"><h1>Contact the team</h1><p class="sub">Send a private message. No email account needed.</p>
-<form id="createForm"><label>Topic<select id="space" name="space" required></select></label>
+<form id="createForm"><label>Topic<select id="space" name="space" required aria-describedby="spaceHint"></select><small id="spaceHint" class="sub"></small></label>
 <label>Your name or alias<input id="name" name="name" maxlength="80" required></label>
 <label>Subject<input id="subject" name="subject" maxlength="160" required></label>
 <label>Message<textarea id="body" name="body" maxlength="8000" required aria-describedby="body-count"></textarea></label><span class="count" id="body-count"></span>
@@ -34,6 +34,17 @@
   "use strict";
   const el = id => document.getElementById(id);
   const titles = new Map([["apps","Apps & integrations"],["billing","Billing"],["privacy","Privacy"],["bugs","Report a bug"],["general","General support"]]);
+  const descriptions = new Map([
+    ["general","Questions, feedback, or anything that does not fit another topic."],
+    ["apps","Connected apps, webhooks, API keys, and third-party integrations."],
+    ["billing","Plans, invoices, payment methods, and subscription changes."],
+    ["privacy","Data access, deletion requests, security, and privacy questions."],
+    ["bugs","Unexpected errors, broken flows, or reproducible product defects."],
+  ]);
+  function updateSpaceHint() {
+    const hint = el("spaceHint");
+    if (hint) hint.textContent = descriptions.get(el("space").value) || "";
+  }
   const safeLabels = new Set("app apps account dashboard projects settings profile billing pricing payment payments subscription subscriptions invoice invoices checkout privacy legal terms security bugs bug reports support help contact careers jobs apply founder general feedback docs products integrations features home about faq plans".split(" "));
   let sourcePath, token, threadId, busy=false, dirty=false, recoveryFailed=false;
   const parentOrigin=document.querySelector("main").dataset.parentOrigin;
@@ -49,10 +60,12 @@
     const options=spaces.map(s => {const option=textNode("option",titles.get(s)); option.value=s; return option;});
     el("space").replaceChildren(...options);
     el("space").value=spaces.includes(context.space)?context.space:(spaces.includes("general")?"general":spaces[0]);
+    updateSpaceHint();
     const path = typeof context.path === "string" ? context.path.split(/[?#]/,1)[0] : "";
     sourcePath = path.startsWith("/") ? "/" + path.split("/").filter(Boolean).slice(0,8).map(p => safeLabels.has(p) ? p : ":page").join("/") : undefined;
   }
   setRoute(currentRoute);
+  el("space").addEventListener("change", updateSpaceHint);
   document.getElementById("createForm").addEventListener("input",()=>{dirty=true;});
   window.addEventListener("message", e => {
     if (parent === window || e.source !== parent || (parentOrigin && e.origin !== parentOrigin) || !e.data || e.data.type !== "growthsent:route" ||
