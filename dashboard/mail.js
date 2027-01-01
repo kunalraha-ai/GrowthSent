@@ -1,9 +1,31 @@
 "use strict";
 // Mail and support helpers share the authenticated, same-origin API in app.js.
 const mailFolders={inbox:'Inbox',drafts:'Drafts',outbox:'Outbox',sent:'Sent',archive:'Archive',spam:'Spam',trash:'Trash',settings:'Mail settings',organize:'Mail tools'};
+const nativeMailFolders=['inbox','sent','drafts','archive','spam','trash'];
 const mailGlyph={inbox:'inbox',drafts:'chat',outbox:'clock',sent:'check',archive:'apps',spam:'privacy',trash:'dots',settings:'code',organize:'apps'};
 let mail, supportWrite=null;
-function resetMail(){mail={folder:'inbox',rows:[],domains:[],boxes:[],aliases:[],q:'',box:'',offset:0,more:false,detail:null,busy:true,error:'',listed:0,opened:0,settingsRun:0,selected:new Set(),thread:null,threadRun:0,labelId:'',labelIds:[],labelMatch:'any',labelPick:[],labelPickMatch:'any',labelFilterError:'',tools:{},toolErrors:{},storage:undefined,storageRequest:null,bulkBusy:false,bulkNote:''}}
+function resetMail(){mail={folder:'inbox',rows:[],domains:[],boxes:[],aliases:[],q:'',box:'',offset:0,more:false,detail:null,busy:true,error:'',listed:0,opened:0,settingsRun:0,countsRun:0,folderCounts:null,folderCountsState:'loading',selected:new Set(),thread:null,threadRun:0,labelId:'',labelIds:[],labelMatch:'any',labelPick:[],labelPickMatch:'any',labelNames:{},labelFilterError:'',labelsRequest:null,tools:{},toolErrors:{},storage:undefined,storageRequest:null,bulkBusy:false,bulkNote:''}}
+function parseFolderCounts(d){
+ if(!d||d.scope!=='project'||!d.folders||typeof d.folders!=='object'||Array.isArray(d.folders))return null;
+ const out={};
+ for(const k of nativeMailFolders){
+  if(!Object.hasOwn(d.folders,k))return null;
+  const v=d.folders[k];
+  if(!v||typeof v!=='object'||!Number.isInteger(v.total)||v.total<0||!Number.isInteger(v.unread)||v.unread<0||v.unread>v.total)return null;
+  out[k]={total:v.total,unread:v.unread};
+ }
+ return out;
+}
+function mailFolderCount(k){
+ if(!nativeMailFolders.includes(k))return '';
+ if(mail.folderCountsState==='unavailable'){
+  return '<span class="count count-unavailable" aria-label="Count unavailable" title="Folder counts unavailable">—</span>';
+ }
+ const v=mail.folderCounts?.[k];
+ if(!v)return '';
+ const info=mailFolders[k]+': '+v.total+' '+(v.total===1?'message':'messages')+' ('+v.unread+' unread)';
+ return '<span class="count" aria-label="'+esc(info)+'" title="'+esc(info)+'">'+esc(v.total)+'</span>';
+}
 function mailPath(path=''){return ws(pid)+'/mail'+path}
 function mh(folder){return dest(pid,'mail/'+folder)}
 const opt=(v,text,sel=false)=>'<option value="'+esc(v)+'" '+(sel?'selected':'')+'>'+esc(text)+'</option>';
@@ -15,7 +37,7 @@ function liveMail(ctx){return mail===ctx&&view==='mail'}
 function mailFail(ctx,e){if(!liveMail(ctx)||fail(e))return;ctx.error=e.message;ctx.busy=false;paint()}
 function mailboxOptions(){return mail.boxes.map(x=>opt(x.address,x.address,x.address===mail.box)).join('')}
 function mailSide(){const f=mail.folder;
- return '<aside id="workspace-nav" class="sidebar '+(drawer?'drawer':'')+'"><div class="side-top">'+brand()+'<button class="iconbtn close-nav" data-act="drawer" aria-label="Close navigation">'+icon('close')+'</button></div><div class="project-panel"><div class="project-panel-head"><span>PROJECT MAIL</span></div><label class="project-select"><span class="visually-hidden">Switch mail project</span><select id="mail-project">'+projects.map(p=>opt(p.id,p.name,p.id===pid)).join('')+'</select></label></div><div class="mail-new">'+(mail.boxes.length?mbtn('compose','Compose',true):mlink('settings','Set up a mailbox'))+'</div><div class="side-label">MAILBOX</div><nav aria-label="Mail folders">'+Object.keys(mailFolders).map(k=>'<a '+(k===f?'aria-current="page"':'')+' class="navlink '+(k===f?'selected':'')+'" href="'+mh(k)+'"><span class="navicon inbox">'+icon(mailGlyph[k])+'</span>'+mailFolders[k]+'</a>').join('')+'</nav><div class="side-label tools">WORKSPACE</div><a class="navlink" href="'+dest(pid)+'">'+icon('chat')+' Open Support Desk</a><a class="navlink" href="#projects">'+icon('apps')+' Projects</a><button class="side-logout" data-act="logout">Sign out</button></aside>'
+ return '<aside id="workspace-nav" class="sidebar '+(drawer?'drawer':'')+'"><div class="side-top">'+brand()+'<button class="iconbtn close-nav" data-act="drawer" aria-label="Close navigation">'+icon('close')+'</button></div><div class="project-panel"><div class="project-panel-head"><span>PROJECT MAIL</span></div><label class="project-select"><span class="visually-hidden">Switch mail project</span><select id="mail-project">'+projects.map(p=>opt(p.id,p.name,p.id===pid)).join('')+'</select></label></div><div class="mail-new">'+(mail.boxes.length?mbtn('compose','Compose',true):mlink('settings','Set up a mailbox'))+'</div><div class="side-label">MAILBOX</div><nav aria-label="Mail folders">'+Object.keys(mailFolders).map(k=>'<a '+(k===f?'aria-current="page"':'')+' class="navlink '+(k===f?'selected':'')+'" href="'+mh(k)+'"><span class="navicon inbox">'+icon(mailGlyph[k])+'</span>'+mailFolders[k]+mailFolderCount(k)+'</a>').join('')+'</nav><div class="side-label tools">WORKSPACE</div><a class="navlink" href="'+dest(pid)+'">'+icon('chat')+' Open Support Desk</a><a class="navlink" href="#projects">'+icon('apps')+' Projects</a><button class="side-logout" data-act="logout">Sign out</button></aside>'
 }
 function mailPage(){return '<div class="dash">'+mailSide()+(drawer?'<button class="drawer-overlay" data-act="drawer" aria-label="Close navigation"></button>':'')+'<div class="main-shell"><header class="app-header"><button class="iconbtn mobile-menu" data-act="drawer" aria-label="Open navigation">'+icon('menu')+'</button><div class="app-crumb">'+esc(project().name)+' <span>/</span> <b>Mail</b></div><a class="app-home" href="#projects" aria-label="Projects">'+icon('apps',17)+'<span>Projects</span></a></header>'+(mail.error?'<div class="mail-notice" role="alert">'+esc(mail.error)+' '+mbtn('refresh','Retry')+'</div>':'')+(mail.folder==='settings'?mailSettings():mail.folder==='organize'?mailToolsPage():'<main id="main" class="desk '+(reading?'reading':'')+'">'+mailList()+mailReader()+'</main>')+'</div></div>'}
 // Built from the loaded rows, so it never claims a total. Hidden whenever offset and rows may not match.
@@ -24,8 +46,14 @@ function mailRange(c){
  const first=c.offset+1,last=c.offset+c.rows.length;
  return '<span class="pager-range"><span aria-hidden="true">'+first+'–'+last+'</span><span class="visually-hidden">Showing items '+first+' to '+last+'</span></span>'
 }
+function cacheLabelNames(c,list){
+ if(!Array.isArray(list))return;
+ c.labelNames||={};
+ for(const l of list)if(l?.id&&typeof l.name==='string')c.labelNames[l.id]=l.name;
+}
 function pruneLabelFilters(c){
  if(!Array.isArray(c.tools.labels))return false;
+ cacheLabelNames(c,c.tools.labels);
  const valid=new Set(c.tools.labels.map(l=>l.id));
  if(c.labelId&&!valid.has(c.labelId))c.labelId='';
  const before=c.labelIds||[];
@@ -36,20 +64,28 @@ function pruneLabelFilters(c){
  return false
 }
 function multiLabelPanel(c){
- const labels=c.tools.labels||[];
+ const hasMeta=Array.isArray(c.tools.labels),labels=hasMeta?c.tools.labels:[];
+ const hasActive=Boolean(c.labelId||(c.labelIds||[]).length||(c.labelPick||[]).length);
+ if(!hasMeta&&c.toolErrors.labels){
+  const retrying=Boolean(c.labelsRequest);
+  return '<div class="mail-notice mail-multi-err" role="alert"><p>Could not load labels: '+esc(c.toolErrors.labels)+'</p><div class="mail-inline"><button type="button" class="button plain small" data-mail-act="retry-labels"'+(retrying?' aria-disabled="true" disabled>Retrying…':'>Retry')+'</button>'+(hasActive?'<button type="button" class="button plain small" data-mail-act="clear-labels">Clear filter</button>':'')+'</div>'+(c.labelFilterError?'<p class="form-err">'+esc(c.labelFilterError)+'</p>':'')+'</div>';
+ }
  if(!labels.length)return c.labelFilterError?'<p class="form-err mail-multi-err" role="alert">'+esc(c.labelFilterError)+'</p>':'';
  const picked=new Set(c.labelPick||[]),atMax=picked.size>=5,match=c.labelPickMatch==='all'?'all':'any';
  const canClear=Boolean(picked.size||(c.labelIds||[]).length||c.labelFilterError||match!=='any');
- return '<form id="mail-multi-label" class="mail-multi-label" aria-label="Filter by multiple labels"><fieldset class="mail-multi-fieldset"><legend>Filter by multiple labels (up to 5)</legend><div class="mail-label-checks" role="group" aria-label="Labels">'+labels.map(l=>'<label class="mail-check"><input type="checkbox" name="label_id" value="'+esc(l.id)+'" '+(picked.has(l.id)?'checked ':atMax?'disabled ':'')+'><span>'+esc(l.name)+'</span></label>').join('')+'</div><fieldset class="mail-match-group"><legend>Match</legend><label class="mail-check"><input type="radio" name="match" value="any" '+(match==='any'?'checked ':'')+'><span>Any selected label</span></label><label class="mail-check"><input type="radio" name="match" value="all" '+(match==='all'?'checked ':'')+'><span>All selected labels</span></label></fieldset><div class="mail-inline"><button type="submit" class="button plain small">Apply</button><button type="button" class="button plain small" data-mail-act="clear-labels" '+(canClear?'':'disabled')+'>Clear</button></div><p class="form-err" role="alert">'+esc(c.labelFilterError||'')+'</p></fieldset></form>'
+ return '<form id="mail-multi-label" class="mail-multi-label" aria-label="Filter by multiple labels"><fieldset class="mail-multi-fieldset"><legend>Filter by multiple labels (up to 5)</legend><div class="mail-label-checks" role="group" aria-label="Labels">'+labels.map(l=>'<label class="mail-check"><input type="checkbox" name="label_id" value="'+esc(l.id)+'" '+(picked.has(l.id)?'checked ':atMax?'disabled ':'')+'><span>'+esc(l.name)+'</span></label>').join('')+'</div><fieldset class="mail-match-group"><legend>Match</legend><label class="mail-check"><input type="radio" name="match" value="any" '+(match==='any'?'checked ':'')+'><span>Any selected label</span></label><label class="mail-check"><input type="radio" name="match" value="all" '+(match==='all'?'checked ':'')+'><span>All selected labels</span></label></fieldset><div class="mail-inline"><button type="submit" class="button plain small">Apply</button><button type="button" class="button plain small" data-mail-act="clear-labels" '+(canClear?'':'disabled')+'>Clear filter</button></div><p class="form-err" role="alert">'+esc(c.labelFilterError||'')+'</p></fieldset></form>'
 }
 function mailList(){
- const c=mail,queue=c.folder==='outbox',labels=c.tools.labels||[],tag=labels.find(l=>l.id===c.labelId);
- const activeLabels=tag?[]:(c.labelIds||[]).map(id=>labels.find(l=>l.id===id)).filter(Boolean),activeMulti=activeLabels.length>0;
+ const c=mail,queue=c.folder==='outbox',hasMeta=Array.isArray(c.tools.labels),labels=hasMeta?c.tools.labels:[];
+ const tag=labels.find(l=>l.id===c.labelId)||(c.labelId&&!hasMeta?{id:c.labelId,name:c.labelNames?.[c.labelId]||'Label'}:null);
+ const activeIds=tag?[]:(c.labelIds||[]);
+ const activeLabels=hasMeta?activeIds.map(id=>labels.find(l=>l.id===id)).filter(Boolean):activeIds.map(id=>({id,name:c.labelNames?.[id]||'Label '+id.slice(0,8)}));
+ const activeMulti=activeLabels.length>0;
  const filters=queue?'':'<form id="mail-search" class="mail-search">'+(!tag&&!activeMulti?'<label for="mq">'+(c.advanced?.all?'Search all folders':'Search this folder')+'</label><div><input id="mq" type="search" name="q" maxlength="160" value="'+esc(c.q)+'" placeholder="'+(searchMode==="atlas"?"Sender, subject, message or filename":"Sender, subject or message")+'"><button class="button plain small">Search</button></div><label for="mbox-filter">Mailbox</label><select id="mbox-filter">'+opt('','All mailboxes',!c.box)+mailboxOptions()+'</select>'+advancedMail(c):'')+(labels.length?'<label for="mail-label-filter">Label</label><select id="mail-label-filter">'+opt('','No label filter',!tag)+labels.map(l=>opt(l.id,l.name,l.id===c.labelId)).join('')+'</select>':'')+'<p class="form-err" role="alert"></p></form>'+multiLabelPanel(c);
  const rows=c.rows.map(m=>'<div class="mail-row '+(!m.is_read&&!queue?'mail-unread':'')+'">'+(queue?'':'<label class="mail-select"><input type="checkbox" data-select-mail="'+esc(m.id)+'" aria-label="Select '+esc(m.subject||'message')+'" '+(c.selected.has(m.id)?'checked ':'')+(c.bulkBusy?'disabled':'')+'></label>')+'<button class="thread '+(c.detail?.id===m.id?'active':'')+'" data-mail-id="'+esc(m.id)+'"><span class="avatar inbox">'+icon(queue?'clock':m.starred?'star':'logo',17)+'</span><span class="thread-main"><span class="sender"><b>'+esc(queue?queueLabel(m.status):(m.from_addr||m.mailbox))+'</b></span><strong>'+esc(queue?'Submission '+m.id.slice(0,8):(m.subject||'(No subject)'))+'</strong><small>'+esc(queue?safeTime(m.updated):m.preview||'')+'</small></span></button></div>').join('');
  const heading=tag?tag.name:activeMulti?'Labels ('+(c.labelMatch==='all'?'All':'Any')+'): '+activeLabels.map(l=>l.name).join(', '):c.advanced?.all?'Search results':mailFolders[c.folder];
  const subtitle=queue?'Submissions and local worker status.':tag?'Labeled mail across this project’s folders.':activeMulti?(c.labelMatch==='all'?'Messages matching all '+activeLabels.length+' selected labels across this project’s folders.':'Messages matching any of '+activeLabels.length+' selected labels across this project’s folders.'):c.advanced?.all?'Results from all folders in this project.':c.folder==='sent'?'Local transport accepted these messages.':'Project mail, kept separate from support conversations.';
- const emptyMsg=c.busy?'Loading…':tag?'No messages have this label.':activeMulti?(c.labelMatch==='all'?'No messages have all selected labels.':'No messages have any of these labels.'):c.q?'No messages match this search.':'Nothing in '+mailFolders[c.folder]+' yet.';
+ const emptyMsg=c.busy?'Loading…':tag?'No messages have this label.':activeMulti?(c.labelMatch==='all'?'No messages have all selected labels.':'No messages have any of these labels.'):(!queue&&(c.q||c.box||Object.values(c.advanced||{}).some(Boolean)))?'No messages match this search.':'Nothing in '+mailFolders[c.folder]+' yet.';
  return '<section class="thread-list" aria-label="Mail items"><div class="list-head"><div class="list-title"><h1>'+esc(heading)+'</h1>'+mbtn('refresh','Refresh')+'</div><p>'+esc(subtitle)+'</p>'+filters+'</div>'+(!queue&&c.rows.length?mailBulkBar():'')+(c.bulkNote?'<p class="mail-notice" role="status">'+esc(c.bulkNote)+'</p>':'')+'<div class="rows" aria-busy="'+c.busy+'">'+(rows||'<div class="empty">'+icon(mailGlyph[c.folder],26)+'<p>'+esc(emptyMsg)+'</p></div>')+'</div>'+((c.more||c.offset)?'<nav class="pager" aria-label="Mail pages">'+(c.offset?mbtn('prev','Previous'):'')+mailRange(c)+(c.more?mbtn('next','Next'):'')+'</nav>':'')+'</section>'
 }
 function mailBulkBar(){
@@ -58,6 +94,12 @@ function mailBulkBar(){
  if(c.labelId)a.push(['remove_label:'+c.labelId,'Remove current label']);
  for(const t of c.tools.labels||[])a.push(['add_label:'+t.id,'Add label: '+t.name]);
  return '<div class="mail-bulk"><label class="mail-check"><input type="checkbox" id="mail-select-page" '+(all?'checked ':'')+(c.bulkBusy?'disabled':'')+'> '+(k?esc(k)+' selected':'Select this page')+'</label>'+(k?'<form id="mail-bulk" class="mail-inline"><label class="visually-hidden" for="mail-bulk-action">Action for selected messages</label><select id="mail-bulk-action" name="action" required>'+opt('','Choose action',true)+a.map(([v,t])=>opt(v,t)).join('')+'</select><button class="button plain small" '+(c.bulkBusy?'disabled':'')+'>Apply</button><p class="form-err" role="alert"></p></form>':'')+'</div>'
+}
+// indeterminate has no HTML attribute, so it must be set again after each paint.
+function syncMailSelection(){
+ const box=document.getElementById('mail-select-page');if(!box)return;
+ const n=mail.rows.filter(r=>mail.selected.has(r.id)).length;
+ box.indeterminate=n>0&&n<mail.rows.length
 }
 async function applyBulk(c,op){
  if(c.bulkBusy||!c.selected.size)return;
@@ -69,7 +111,7 @@ async function applyBulk(c,op){
   if(!liveMail(c))return;
   done=d.updated.length;failed=d.failed;c.selected=new Set(failed.map(f=>f.id));
   c.bulkNote=done+' of '+ids.length+' updated.'+(failed.length?' '+failed.length+' not updated: '+String(failed[0].reason||'refresh and retry.'):'');
-  await fetchMailList(c.detail?.id);
+  await Promise.all([fetchMailList(c.detail?.id),refreshFolderCounts(c)]);
  }catch(e){if(liveMail(c)&&!fail(e)){c.bulkNote='Could not confirm changes. Refresh before retrying: '+e.message}}finally{c.bulkBusy=false;if(liveMail(c))paint()}
 }
 function attachmentCards(m,path){
@@ -94,7 +136,7 @@ function mailReader(){const m=mail.detail,queue=mail.folder==='outbox';if(!m)ret
  const back='<div class="reader-toolbar"><button class="iconbtn mobile-back" data-act="back" aria-label="Back to messages">'+icon('back')+'</button><span class="trail">Mail <span>/</span> '+esc(queue?mailFolders.outbox:mailFolders[m.folder]||m.folder)+'</span></div>';
  if(queue)return '<section class="reader">'+back+'<div class="letter"><div class="kicker">OUTBOUND SUBMISSION</div><h2>'+esc(queueLabel(m.status))+'</h2><p>Local capture or loopback SMTP only. This is not proof of internet delivery.</p><dl class="mail-meta">'+[['Submission',m.id],['Last update',safeTime(m.updated)],['Attempts',m.attempts],['Transport',m.transport||'Not yet assigned'],['Last error',m.last_error||'None']].map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl>'+(['queued','retry'].includes(m.status)?mbtn('cancel-send','Cancel queued submission'):'')+'</div></section>';
  const path=API+mailPath('/messages/'+enc(m.id)),dir=m.direction;
- return '<section class="reader">'+back+'<div class="letter"><div class="kicker">'+esc(dir==='inbound'?'RECEIVED MAIL · SENDER UNVERIFIED':dir==='draft'?'SAVED DRAFT':'LOCAL SENT COPY')+'</div><h2>'+esc(m.subject||'(No subject)')+'</h2><div class="author"><span class="avatar inbox">'+icon('logo',16)+'</span><span><b>'+esc(m.from_addr||'Unknown sender')+'</b><small>Mailbox: '+esc(m.mailbox)+'</small></span></div><dl class="mail-meta">'+[['To',m.to],['Cc',m.cc],['Bcc',dir==='inbound'?[]:m.bcc]].filter(([,v])=>v?.length).map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v.join(', '))+'</dd>').join('')+'</dl><p class="mail-body">'+esc(m.text||'No plain-text body.')+'</p>'+attachmentCards(m,path)+threadPanel(m)+'<div class="mail-actions">'+(dir==='draft'&&m.folder==='drafts'?mbtn('edit-draft','Edit draft')+mbtn('send-draft','Queue draft',true):dir!=='draft'&&mail.boxes.some(b=>b.address===m.mailbox)?mbtn('reply-mail','Reply',true)+mbtn('reply-all','Reply all')+mbtn('forward','Forward'):'')+mbtn('flag',m.starred?'Unstar':'Star')+mbtn('read',m.is_read?'Mark unread':'Mark read')+mbtn('move',m.folder==='archive'?'Restore to original folder':'Archive')+(m.folder==='trash'?mbtn('restore','Restore from trash'):mbtn('trash','Move to trash'))+(m.folder!=='spam'?mbtn('spam','Move to spam'):'')+(m.raw_download_allowed===false?'<span class="mail-note">Original download blocked by file policy.</span>':'<a class="button plain small" download href="'+path+'/raw">Download .eml</a>')+'</div>'+(dir==='inbound'?'<form id="mail-ticket" class="mail-card"><h3>Copy to Support Desk</h3><p>Copy the text as an internal ticket. Attachments stay in Mail. This does not reply to the sender.</p><label>Support space<select name="space">'+['general','apps','billing','privacy','bugs'].map(k=>opt(k,label(k))).join('')+'</select></label><button class="button plain small">Create support ticket</button><p class="form-err" role="alert"></p></form>':'')+'</div></section>'
+ return '<section class="reader">'+back+'<div class="letter"><div class="kicker">'+esc(dir==='inbound'?'RECEIVED MAIL · SENDER UNVERIFIED':dir==='draft'?'SAVED DRAFT':'LOCAL SENT COPY')+'</div><h2>'+esc(m.subject||'(No subject)')+'</h2><div class="author mail-author"><span class="avatar inbox">'+icon('logo',16)+'</span><span><b>'+esc(m.from_addr||'Unknown sender')+'</b><small>Mailbox: '+esc(m.mailbox)+'</small></span>'+(m.from_addr?'<button type="button" class="button plain small mail-copy-sender" data-mail-act="copy-sender" aria-label="Copy sender address">Copy address</button>':'')+'</div><dl class="mail-meta">'+[['To',m.to],['Cc',m.cc],['Bcc',dir==='inbound'?[]:m.bcc]].filter(([,v])=>v?.length).map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v.join(', '))+'</dd>').join('')+'</dl><p class="mail-body">'+esc(m.text||'No plain-text body.')+'</p>'+attachmentCards(m,path)+threadPanel(m)+'<div class="mail-actions">'+(dir==='draft'&&m.folder==='drafts'?mbtn('edit-draft','Edit draft')+mbtn('send-draft','Queue draft',true):dir!=='draft'&&mail.boxes.some(b=>b.address===m.mailbox)?mbtn('reply-mail','Reply',true)+mbtn('reply-all','Reply all')+mbtn('forward','Forward'):'')+mbtn('flag',m.starred?'Unstar':'Star')+mbtn('read',m.is_read?'Mark unread':'Mark read')+mbtn('move',m.folder==='archive'?'Restore to original folder':'Archive')+(m.folder==='trash'?mbtn('restore','Restore from trash'):mbtn('trash','Move to trash'))+(m.folder!=='spam'?mbtn('spam','Move to spam'):'')+(m.raw_download_allowed===false?'<span class="mail-note">Original download blocked by file policy.</span>':'<a class="button plain small" download href="'+path+'/raw">Download .eml</a>')+'</div>'+(dir==='inbound'?'<form id="mail-ticket" class="mail-card"><h3>Copy to Support Desk</h3><p>Copy the text as an internal ticket. Attachments stay in Mail. This does not reply to the sender.</p><label>Support space<select name="space">'+['general','apps','billing','privacy','bugs'].map(k=>opt(k,label(k))).join('')+'</select></label><button class="button plain small">Create support ticket</button><p class="form-err" role="alert"></p></form>':'')+'</div></section>'
 }
 function awsDomainCard(d){
  if(!awsSetup||!d.verified||d.domain.endsWith('.test'))return '';
@@ -153,6 +195,32 @@ function fetchMailStorage(c){
  paintMailStorage();
  return c.storageRequest
 }
+function csvCell(value){
+ const raw=String(value??'');
+ const safe=/^[\s\p{Cf}]*[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20\u2212\uFE62\uFE63\uFE66]/u.test(raw)?"'"+raw:raw;
+ return /[",\r\n]/.test(safe)?'"'+safe.replaceAll('"','""')+'"':safe;
+}
+function contactsToCsv(contacts){
+ const rows=['name,email'];
+ for(const contact of Array.isArray(contacts)?contacts:[]){
+  rows.push(csvCell(contact?.name)+','+csvCell(contact?.email));
+ }
+ return rows.join('\r\n')+'\r\n';
+}
+function exportContactsCsv(c){
+ const list=Array.isArray(c.tools.contacts)?c.tools.contacts:[];
+ if(!list.length){notify('No contacts to export.');return}
+ const csv=contactsToCsv(list);
+ const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;a.download=c.contactQuery?'contacts-filtered.csv':'contacts.csv';
+ if(document.body?.appendChild)document.body.appendChild(a);
+ a.click();
+ if(a.remove)a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+ notify('Exported '+list.length+' '+(c.contactQuery?'filtered ':'')+'contact'+(list.length===1?'':'s')+' as CSV.');
+}
 function contactImportPanel(c){
  const rows=c.contactPreview, error='<p class="form-err" role="alert"></p>';
  if(!rows)return '<form id="mail-contact-preview"><h3>Import contacts</h3>'+
@@ -206,7 +274,7 @@ function mailToolsPage(){
   editor='<form id="mail-tool-edit" class="mail-form mail-tool-edit" data-kind="'+k+'" data-key="'+esc(current?.id||current?.address||'')+'"><h3>'+(current?'Edit ':'Add ')+toolOne[k]+'</h3>'+fields+'<div class="mail-inline"><button class="button primary small">Save '+toolOne[k]+'</button>'+(current?mbtn('cancel-tool','Cancel edit'):'')+'</div><p class="form-err" role="alert"></p></form>'
  }
  const rows=Array.isArray(list)?list.map(x=>{const key=esc(x.id||x.address);return '<li><div><strong>'+esc(x.name||x.address)+'</strong><p>'+esc(k==='contacts'?x.email:k==='templates'?x.subject:k==='signatures'?x.text:'Project mail label')+'</p></div><div class="mail-inline"><button type="button" class="button plain small" data-tool-edit="'+key+'" aria-label="Edit '+esc(x.name||x.address)+'">Edit</button><button type="button" class="button plain small" data-tool-delete="'+key+'" aria-label="Remove '+esc(x.name||x.address)+'">Remove</button></div></li>'}).join(''):'';
- return '<main id="main" class="setup mail-settings"><div class="kicker">PROJECT MAIL</div><h1>Mail tools</h1><p>Your address book, reusable writing, and labels stay in this project.</p><nav class="mail-tabs" aria-label="Organizer sections">'+Object.entries(toolTitles).map(([key,title])=>'<button type="button" '+(key===k?'aria-current="page"':'')+' data-tool-tab="'+key+'">'+title+'</button>').join('')+'</nav><section class="setup-card mail-tool-card"><h2>'+toolTitles[k]+'</h2>'+(Array.isArray(list)?(k==='contacts'?contactImportPanel(c)+'<form id="mail-contact-search" class="mail-inline"><label>Find contact<input type="search" name="q" maxlength="120" value="'+esc(c.contactQuery||'')+'"></label><button class="button plain small">Find</button><p class="form-err" role="alert"></p></form>':'')+(rows?'<ul class="mail-records">'+rows+'</ul>':'<p class="mail-tool-empty">'+(k==='signatures'&&!c.boxes.length?'Add a mailbox in Mail settings before setting a signature.':'No '+toolTitles[k].toLowerCase()+(k==='contacts'&&c.contactQuery?' match this search.':' yet.'))+'</p>')+editor:'<p role="status">'+(c.busy?'Loading…':'This server did not return '+toolTitles[k].toLowerCase()+'.')+'</p>'+(!c.busy?mbtn('refresh','Retry') :''))+'</section></main>'
+ return '<main id="main" class="setup mail-settings"><div class="kicker">PROJECT MAIL</div><h1>Mail tools</h1><p>Your address book, reusable writing, and labels stay in this project.</p><nav class="mail-tabs" aria-label="Organizer sections">'+Object.entries(toolTitles).map(([key,title])=>'<button type="button" '+(key===k?'aria-current="page"':'')+' data-tool-tab="'+key+'">'+title+'</button>').join('')+'</nav><section class="setup-card mail-tool-card"><h2>'+toolTitles[k]+'</h2>'+(Array.isArray(list)?(k==='contacts'?contactImportPanel(c)+'<form id="mail-contact-search" class="mail-inline"><label>Find contact<input type="search" name="q" maxlength="120" value="'+esc(c.contactQuery||'')+'"></label><button class="button plain small">Find</button><button type="button" class="button plain small" data-mail-act="export-contacts"'+(list.length?'':' disabled')+'>'+(c.contactQuery?'Export filtered CSV':'Export CSV')+'</button><p class="form-err" role="alert"></p></form><p class="mail-note">'+(c.contactQuery?'Exports the currently filtered contacts shown below':'Exports the currently displayed contacts')+' as a local CSV file.</p>':'')+(rows?'<ul class="mail-records">'+rows+'</ul>':'<p class="mail-tool-empty">'+(k==='signatures'&&!c.boxes.length?'Add a mailbox in Mail settings before setting a signature.':'No '+toolTitles[k].toLowerCase()+(k==='contacts'&&c.contactQuery?' match this search.':' yet.'))+'</p>')+editor:'<p role="status">'+(c.busy?'Loading…':'This server did not return '+toolTitles[k].toLowerCase()+'.')+'</p>'+(!c.busy?mbtn('refresh','Retry') :''))+'</section></main>'
 }
 async function saveToolForm(f,fd,c){
  const kind=f.dataset.kind,key=f.dataset.key;if(!Object.hasOwn(toolTitles,kind))return;
@@ -234,22 +302,71 @@ async function previewPart(c,m,idx,trigger){
  const modal=document.createElement('dialog');modal.className='project-dialog mail-preview';modal.setAttribute('aria-labelledby','mail-preview-title');
  modal.innerHTML='<header><h2 id="mail-preview-title">Text preview: '+esc(name)+'</h2><button type="button" class="button plain small" data-act="cancel">Close</button></header><pre></pre>';modal.querySelector('pre').textContent=d.text;document.body.append(modal);modal.addEventListener('close',()=>{modal.remove();if(trigger.isConnected)trigger.focus()},{once:true});modal.showModal()
 }
-async function enterMail(folder){mail.folder=Object.hasOwn(mailFolders,folder)?folder:'inbox';mail.q='';mail.box='';mail.advanced={};mail.offset=0;mail.selected.clear();mail.bulkNote='';mail.labelId='';mail.labelIds=[];mail.labelMatch='any';mail.labelPick=[];mail.labelPickMatch='any';mail.labelFilterError='';paint();await refreshMail()}
+async function enterMail(folder){mail.folder=Object.hasOwn(mailFolders,folder)?folder:'inbox';mail.q='';mail.box='';mail.advanced={};mail.offset=0;mail.selected.clear();mail.bulkNote='';mail.labelId='';mail.labelIds=[];mail.labelMatch='any';mail.labelPick=[];mail.labelPickMatch='any';mail.labelFilterError='';mail.labelsRequest=null;paint();await refreshMail()}
+async function refreshFolderCounts(c,readFn){
+ const n=++c.countsRun,fetcher=readFn||(p=>api(p));
+ try{
+  const d=await fetcher(mailPath('/folders'));
+  if(!liveMail(c)||n!==c.countsRun)return;
+  const parsed=parseFolderCounts(d);
+  c.folderCounts=parsed;
+  c.folderCountsState=parsed?'ready':'unavailable';
+ }catch(e){
+  if(e.status===401){fail(e);return}
+  if(!liveMail(c)||n!==c.countsRun)return;
+  c.folderCounts=null;
+  c.folderCountsState='unavailable';
+ }
+}
+async function retryLabelMetadata(c){
+ if(c.labelsRequest)return c.labelsRequest;
+ const run=c.settingsRun;
+ let req;
+ req=c.labelsRequest=(async()=>{
+  try{
+   const d=await api(mailPath('/tools/labels'));
+   if(!liveMail(c)||run!==c.settingsRun)return;
+   const list=Array.isArray(d?.labels)?d.labels:[];
+   c.tools.labels=list;
+   delete c.toolErrors.labels;
+   cacheLabelNames(c,list);
+   const pruned=pruneLabelFilters(c);
+   if(c.labelsRequest===req)c.labelsRequest=null;
+   if(pruned&&c.folder!=='settings'&&c.folder!=='organize'){
+    if(c.labelIds.length)await fetchMailList(c.detail?.id);
+    else{c.rows=[];c.more=false;paint()}
+   }else paint();
+  }catch(e){
+   if(!liveMail(c)||run!==c.settingsRun||fail(e))return;
+   c.toolErrors.labels=e.message;
+   if(c.labelsRequest===req)c.labelsRequest=null;
+   paint();
+  }finally{
+   if(c.labelsRequest===req)c.labelsRequest=null;
+  }
+ })();
+ paint();
+ return req;
+}
 async function refreshMail(){
- const c=mail,n=++c.settingsRun;c.bulkNote='';const prefix=mailPath();
+ const c=mail,n=++c.settingsRun;c.bulkNote='';c.labelsRequest=null;const prefix=mailPath();
+ cacheLabelNames(c,c.tools?.labels);
  const storage=c.folder==='settings'?fetchMailStorage(c):null;
  try {
   // Retry only idempotent reads after a transport interruption. Do not replay writes.
   const read=async path=>{try{return await api(path)}catch(e){if(e.status||!liveMail(c)||n!==c.settingsRun)throw e;return await api(path)}};
+  const countsTask=refreshFolderCounts(c,read);
   const [d,b,a]=await Promise.all(['/domains','/mailboxes','/aliases'].map(k=>read(prefix+k)));
   const optional=[],wanted=c.folder==='settings'||c.folder==='outbox'?[]:c.folder==='organize'?['contacts','signatures','templates','labels']:['labels'];
   for(let i=0;i<wanted.length;i+=2){
    if(!liveMail(c)||n!==c.settingsRun)return;
    optional.push(...await Promise.all(wanted.slice(i,i+2).map(async k=>{try{return [k,await read(prefix+'/tools/'+k+(k==='contacts'&&c.folder==='organize'&&c.contactQuery?'?q='+enc(c.contactQuery):'')),null]}catch(e){if(e.status===401)throw e;return [k,null,e]}})));
   }
+  await countsTask;
   if(!liveMail(c)||n!==c.settingsRun)return;
   c.domains=d.domains;c.boxes=b.mailboxes;c.aliases=a.aliases;c.tools={};c.toolErrors={};
   for(const [k,data,err] of optional){if(err)c.toolErrors[k]=err.message;else c.tools[k]=data[k]}
+  cacheLabelNames(c,c.tools.labels);
   pruneLabelFilters(c);
   c.error='';if(c.folder==='settings'||c.folder==='organize'){c.busy=false;paint()}else await fetchMailList(c.detail?.id);
   await storage;
@@ -271,7 +388,7 @@ async function fetchMailList(keep){const c=mail,n=++c.listed;c.opened++;c.thread
    try{
     const fresh=await api(mailPath('/tools/labels'));
     if(!liveMail(c)||n!==c.listed)return;
-    c.tools.labels=fresh.labels||[];pruned=pruneLabelFilters(c);
+    c.tools.labels=fresh.labels||[];delete c.toolErrors.labels;pruned=pruneLabelFilters(c);
    }catch(refreshErr){if(!liveMail(c)||n!==c.listed||fail(refreshErr))return;c.labelIds=[];c.labelPick=[];mailFail(c,refreshErr);return}
    c.labelFilterError='One or more selected labels no longer exist. Removed unavailable label selection.';
    if(pruned&&c.labelIds.length)return fetchMailList();
@@ -390,7 +507,7 @@ async function saveMailForm(f,submitter){const c=mail,b=epoch,id=c?.detail?.id,f
    const edit=f.dataset.mode==='edit',reply=['reply','reply-all'].includes(f.dataset.mode),draft=submitter?.value==='draft';const original=f._original;
    const sender=[...c.boxes,...c.aliases].find(x=>x.address===fields.from_address);if(!sender)throw new Error('Refresh mail settings to select an active mailbox.');
    if(!draft&&!fields.to.length&&!fields.cc.length&&!fields.bcc.length)throw new Error('Add at least one test recipient to queue mail.');
-   if(draft||edit){const r=await api(mailPath('/drafts'+(edit?'/'+enc(original.id):'')),{method:edit?'PUT':'POST',body:{...fields,mailbox:sender.mailbox}});if(!liveMail(c))return;if(draft){f.closest('dialog').close();notify('Draft saved in this project.');if(c.folder==='drafts')await fetchMailList(r.message.id);else go(mh('drafts'));return}}
+   if(draft||edit){const r=await api(mailPath('/drafts'+(edit?'/'+enc(original.id):'')),{method:edit?'PUT':'POST',body:{...fields,mailbox:sender.mailbox}});if(!liveMail(c))return;if(draft){f.closest('dialog').close();notify('Draft saved in this project.');if(c.folder==='drafts'){await Promise.all([fetchMailList(r.message.id),refreshFolderCounts(c)]);if(liveMail(c))paint()}else go(mh('drafts'));return}}
    const signature=JSON.stringify(fields);if(!f._intent||f._intent.sig!==signature)f._intent={sig:signature,key:crypto.randomUUID()};
    const result=edit?await api(mailPath('/drafts/'+enc(original.id)+'/send'),{method:'POST',body:{idempotency_key:f._intent.key}}):await api(mailPath('/send'),{method:'POST',body:{...fields,idempotency_key:f._intent.key,...(reply?{reply_to_id:original.id}:{})}});
    if(!liveMail(c))return;f.closest('dialog').close();notify('Local queue: '+queueLabel(result.delivery.status)+'. No external delivery.');if(c.folder==='outbox')await fetchMailList(result.delivery.id);else go(mh('outbox'));return
@@ -402,11 +519,13 @@ async function saveMailForm(f,submitter){const c=mail,b=epoch,id=c?.detail?.id,f
  }catch(e){if(b!==epoch||!f.isConnected||fail(e))return;formError(f,e.message)}
  finally{if(f.isConnected){delete f.dataset.busy;buttons.forEach(x=>x.disabled=false)}}
 }
-async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;const act=el.dataset.mailAct,m=c.detail;if(act==='copy-dns'){try{await navigator.clipboard.writeText(el.dataset.copyText||'');notify('Copied to clipboard.')}catch{notify('Copy failed. Select the text and copy it manually.')}return}const id=m?.id;
+async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;const act=el.dataset.mailAct,m=c.detail;if(act==='copy-dns'||act==='copy-sender'){const text=act==='copy-sender'?(m?.from_addr||''):(el.dataset.copyText||'');if(act==='copy-sender'&&!text)return;try{await navigator.clipboard.writeText(text);notify(act==='copy-sender'?'Sender address copied to clipboard.':'Copied to clipboard.')}catch{notify('Copy failed. Select the text and copy it manually.')}return}const id=m?.id;
  try{
  if(act==='retry-storage'){if(c.folder==='settings')await fetchMailStorage(c);return}
+ if(act==='retry-labels'){await retryLabelMetadata(c);return}
  el.disabled=true;
  if(act==='cancel-import'){if(!c.importing){c.contactPreview=null;paint()}return}
+ if(act==='export-contacts'){exportContactsCsv(c);return}
  if(el.dataset.toolTab){c.tab=el.dataset.toolTab;c.toolEdit={};paint();return}
  if(el.dataset.toolEdit){c.toolEdit={[c.tab||'contacts']:el.dataset.toolEdit};paint();document.querySelector('#mail-tool-edit input:not([disabled]),#mail-tool-edit textarea')?.focus();return}
  if(el.dataset.toolDelete){await deleteTool(c,el.dataset.toolDelete);return}
@@ -418,7 +537,7 @@ async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;c
  if(el.dataset.mailId){await openMailItem(el.dataset.mailId);return}
  if(el.dataset.disableAlias){if(!confirm('Disable this alias? Previously received mail stays in the mailbox.'))return;await api(mailPath('/aliases/disable'),{method:'POST',body:{address:el.dataset.disableAlias}});if(liveMail(c))await refreshMail();return}
  if(act==='refresh'){await refreshMail();return}
- if(act==='clear-labels'){c.labelIds=[];c.labelMatch='any';c.labelPick=[];c.labelPickMatch='any';c.labelFilterError='';c.selected.clear();c.bulkNote='';c.offset=0;reading=false;await fetchMailList();return}
+ if(act==='clear-labels'){c.labelId='';c.labelIds=[];c.labelMatch='any';c.labelPick=[];c.labelPickMatch='any';c.labelFilterError='';c.rows=[];c.more=false;c.selected.clear();c.bulkNote='';c.offset=0;reading=false;await fetchMailList();return}
  if(act==='prev'||act==='next'){c.selected.clear();c.bulkNote='';c.offset=Math.max(0,c.offset+(act==='next'?pageSize:-pageSize));reading=false;await fetchMailList();return}
  if(['compose','edit-draft','reply-mail','reply-all','forward'].includes(act)){await startCompose(el,({compose:'new','edit-draft':'edit','reply-mail':'reply'})[act]||act);return}
  if(!m)return;
@@ -426,7 +545,7 @@ async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;c
  const scope=id+':'+m.updated_at;c.draftIntent=c.draftIntent?.scope===scope?c.draftIntent:{scope,key:crypto.randomUUID()};const r=await api(mailPath('/drafts/'+enc(id)+'/send'),{method:'POST',body:{idempotency_key:c.draftIntent.key}});if(!liveMail(c))return;c.draftIntent=null;notify('Local queue: '+queueLabel(r.delivery.status)+'. No external delivery.');go(mh('outbox'));return}
  if(act==='cancel-send'){if(!confirm('Cancel this local submission if it is still queued?'))return;await api(mailPath('/outbox/'+enc(id)+'/cancel'),{method:'POST',body:{}});if(liveMail(c))await fetchMailList(id);return}
  const base={draft:'drafts',inbound:'inbox',outbound:'sent'}[m.direction];const changes={flag:{starred:!m.starred},read:{is_read:!m.is_read},trash:{folder:'trash'},restore:{folder:base},move:{folder:m.folder==='archive'?base:'archive'},spam:{folder:'spam'}};
- if(changes[act]){await api(mailPath('/messages/'+enc(id)),{method:'PATCH',body:changes[act]});if(liveMail(c))await fetchMailList(id)}
+ if(changes[act]){await api(mailPath('/messages/'+enc(id)),{method:'PATCH',body:changes[act]});if(liveMail(c)){const listTask=fetchMailList(id);if(act!=='flag')await Promise.all([listTask,refreshFolderCounts(c)]);else await listTask;if(liveMail(c))paint()}}
  }catch(e){if(liveMail(c)&&!fail(e))notify(e.message)}finally{if(el.isConnected)el.disabled=false}
 }
 function clearVisibleGrant(e){

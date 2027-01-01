@@ -1,22 +1,26 @@
 // Deterministic guest UI controller checks, not a browser or visual rendering test.
 const test=require('node:test'), assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{webcrypto}=require('node:crypto');
-const script=fs.readFileSync(path.join(__dirname,'../growthsent_mcp/widget.html'),'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
+const html=fs.readFileSync(path.join(__dirname,'../growthsent_mcp/widget.html'),'utf8');
+const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const initiallyHidden=new Set([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bhidden(?:\s|>)/g)].map(m=>m[1]));
 const ID='a'.repeat(32),KEY='S'.repeat(43),CODE='C'.repeat(43);
-function harness({hash='',base='http://127.0.0.1:8011',pathname='/p/demo/widget',expansion='http://127.0.0.1:8013',fetch}){
- const els=new Map(), storage=new Map(),calls=[],popup=[];
+function harness({hash='',base='http://127.0.0.1:8011',pathname='/p/demo/widget',expansion='http://127.0.0.1:8013',fetch,clipboard}){
+ const els=new Map(), storage=new Map(),calls=[],popup=[],clipboardWrites=[];
  function el(id){
   if(els.has(id))return els.get(id);
-  const n={value:'',options:[],events:{},hidden:false,dataset:{},style:{},append(){},setAttribute(){},focus(){},select(){},reset(){},replaceChildren(...c){this.options=c;},addEventListener(k,f){this.events[k]=f;},click(){return this.events.click?.({preventDefault(){}});}};
+  const n={value:'',options:[],events:{},hidden:initiallyHidden.has(id),dataset:{},style:{},maxLength:{body:8000,reply:8000}[id]||0,append(){},setAttribute(){},focus(){this.focused=(this.focused||0)+1;},select(){this.selected=(this.selected||0)+1;},reset(){},replaceChildren(...c){this.options=c;},addEventListener(k,f){this.events[k]=f;},click(){return this.events.click?.({preventDefault(){}});}};
+  if(id==='createForm')n.reset=()=>{for(const f of['name','subject','body','space'])el(f).value='';};
   els.set(id,n);return n;
  }
  const location={pathname,origin:base,search:'',hash};const window={addEventListener(){},open:()=>({opener:{},location:{replace:s=>popup.push(s)},close(){}})};
- const ctx={window,parent:window,URL,URLSearchParams,Intl,crypto:webcrypto,TextEncoder,fetch:async(u,o)=>{calls.push([u,o]);return fetch(u,o)},location,
+ const navigator={clipboard:{writeText:async text=>{clipboardWrites.push(text);if(clipboard)await clipboard(text);}}};
+ const ctx={window,parent:window,URL,URLSearchParams,Intl,crypto:webcrypto,TextEncoder,fetch:async(u,o)=>{calls.push([u,o]);return fetch(u,o)},location,navigator,
   sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   history:{replaceState:()=>{location.hash=''}},
   document:{getElementById:el,querySelector:()=>({dataset:{expandOrigin:expansion}}),querySelectorAll:()=>[],addEventListener(){},createElement:()=>el(Symbol())}};
  vm.runInNewContext(script,ctx);
- return {el,location,calls,popup};
+ return {el,location,calls,popup,clipboardWrites};
 }
 async function wait(f){for(let i=0;i<100;i++){if(f())return;await new Promise(r=>setTimeout(r,10));}assert.fail('controller wait timed out');}
 const thread={id:ID,subject:'Test',status:'open',space:'bugs',messages:[]};
@@ -70,6 +74,31 @@ test('ambiguous sends require an explicit discard before changing a message',asy
  assert.equal(attempts,2);assert.equal(x.el('uncertain').hidden,true);
  assert.notEqual(x.calls[0][1].headers['Idempotency-Key'],x.calls[1][1].headers['Idempotency-Key']);
 });
+test('character counters derive from maxlength, track input and reset',async()=>{
+ const html=fs.readFileSync(path.join(__dirname,'../growthsent_mcp/widget.html'),'utf8');
+ for(const [area,hint] of[['body','body-count'],['reply','reply-count']]){
+  assert.ok(html.includes('id="'+area+'"')&&html.includes('aria-describedby="'+hint+'"')&&html.includes('id="'+hint+'"'));
+ }
+ const x=harness({fetch:(u,o)=>u==='api/requests'?ok({thread,access_token:KEY}):ok(thread)});
+ assert.equal(x.el('body-count').textContent,'0 / 8000');
+ assert.equal(x.el('reply-count').textContent,'0 / 8000');
+ x.el('body').value='a'.repeat(120);x.el('body').events.input();
+ assert.equal(x.el('body-count').textContent,'120 / 8000');
+ x.el('reply').value='hello';x.el('reply').events.input();
+ assert.equal(x.el('reply-count').textContent,'5 / 8000');
+ for(const k of['name','subject','body'])x.el(k).value='Test';
+ x.el('createForm').events.submit({preventDefault(){}});
+ await wait(()=>x.el('notice').textContent?.startsWith('Message sent'));
+ assert.equal(x.el('body-count').textContent,'0 / 8000');
+ x.el('reply').value='again';x.el('reply').events.input();
+ x.el('replyForm').events.submit({preventDefault(){}});
+ await wait(()=>x.el('notice').textContent==='Reply sent.');
+ assert.equal(x.el('reply-count').textContent,'0 / 8000');
+ x.el('body').value='draft';x.el('body').events.input();
+ x.el('newThread').click();x.el('confirmNew').click();
+ assert.equal(x.el('body-count').textContent,'0 / 8000');
+ assert.equal(x.el('compose').hidden,false);
+});
 
 test('a 429 keeps the guest draft and waits for an explicit retry of the same operation', async () => {
   let retry = false;
@@ -96,4 +125,41 @@ test('a 429 keeps the guest draft and waits for an explicit retry of the same op
     assert.ok(first.headers[header]);
     assert.equal(second.headers[header], first.headers[header]);
   }
+});
+
+test('clipboard success writes the return link and claims the copy', async () => {
+  const x = harness({hash: '#id=' + ID + '&key=' + KEY, fetch: () => ok(thread)});
+  await wait(() => x.el('privateLink').hidden === false);
+  x.el('privateLink').click();
+  const shown = 'http://127.0.0.1:8011/p/demo/widget#id=' + ID + '&key=' + KEY;
+  assert.equal(x.el('resume').value, shown);
+  x.el('resume').focused = 0;
+  x.el('resume').selected = 0;
+  await x.el('copy').click();
+  assert.deepEqual(x.clipboardWrites, [shown]);
+  assert.equal(x.el('notice').textContent, 'Private link copied.');
+  assert.equal(x.el('error').textContent, '');
+  assert.equal(x.el('resume').focused, 0);
+  assert.equal(x.el('resume').selected, 0);
+});
+
+test('clipboard rejection selects the shown link and asks for a manual copy', async () => {
+  const x = harness({
+    hash: '#id=' + ID + '&key=' + KEY,
+    clipboard: () => Promise.reject(new Error('clipboard access denied')),
+    fetch: () => ok(thread),
+  });
+  await wait(() => x.el('privateLink').hidden === false);
+  x.el('privateLink').click();
+  const shown = 'http://127.0.0.1:8011/p/demo/widget#id=' + ID + '&key=' + KEY;
+  assert.equal(x.el('resume').value, shown);
+  x.el('resume').focused = 0;
+  x.el('resume').selected = 0;
+  await x.el('copy').click();
+  assert.deepEqual(x.clipboardWrites, [shown]);
+  assert.equal(x.el('resume').focused, 1);
+  assert.equal(x.el('resume').selected, 1);
+  assert.equal(x.el('notice').textContent, 'Copy the selected link to save it.');
+  assert.equal(x.el('error').textContent, '');
+  assert.notEqual(x.el('notice').textContent, 'Private link copied.');
 });
