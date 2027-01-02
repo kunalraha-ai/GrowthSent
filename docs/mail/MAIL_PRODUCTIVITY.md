@@ -4,6 +4,78 @@ Each project has its own contacts, reusable templates, sender-specific plain-tex
 
 Settings are durable in the selected mail backend: SQLite mail schema or the native Mongo settings and membership collections. There is no in-memory or SQLite fallback for Mongo. No platform integrations, domains, mail receivers, workers or external test accounts are required by these endpoints. Labels are multi-valued saved views; they do not move or duplicate a message. Adding a label twice is idempotent. Deleting a label removes only its assignments, never messages.
 
+## Local label lifecycle walkthrough
+
+The following example uses disposable local messages only. It does not require a live mailbox, production credentials or an external mail service.
+
+Assume the local workspace contains these two synthetic messages:
+
+- `message-1`: `Python internship`
+- `message-2`: `Open-source update`
+
+Create a label named `Applications`:
+
+```http
+POST /api/workspace/projects/{project_id}/mail/tools/labels
+Content-Type: application/json
+
+{"name":"Applications"}
+```
+
+Assume the response returns the label ID `label-applications`. Apply the label to both messages:
+
+```http
+POST /api/workspace/projects/{project_id}/mail/tools/bulk
+Content-Type: application/json
+
+{
+  "ids": ["message-1", "message-2"],
+  "action": "add_label",
+  "label_id": "label-applications"
+}
+```
+
+A bulk request can partially succeed. For example, if `message-1` exists but `message-missing` does not, the response can contain both successful and failed items:
+
+```json
+{
+  "updated": ["message-1"],
+  "failed": [
+    {
+      "id": "message-missing",
+      "reason": "not_found"
+    }
+  ]
+}
+```
+
+Now move `message-1` to Trash:
+
+```http
+POST /api/workspace/projects/{project_id}/mail/tools/bulk
+Content-Type: application/json
+
+{
+  "ids": ["message-1"],
+  "action": "trash"
+}
+```
+
+This changes the message's folder; it does not change the meaning of the label. To remove the label from `message-2`, use another bulk operation:
+
+```http
+POST /api/workspace/projects/{project_id}/mail/tools/bulk
+Content-Type: application/json
+
+{
+  "ids": ["message-2"],
+  "action": "remove_label",
+  "label_id": "label-applications"
+}
+```
+
+Removing a label only removes the label assignment. It does not delete the message. The message remains in its current folder and can still be accessed through the normal mail APIs.
+
 ## HTTP contract
 
 The prefix is `/api/workspace/projects/{project_id}/mail/tools`. All operations require an authenticated owner session. A session on another project does not authorize access. Mutations require JSON content type and same-origin dashboard semantics; explicitly send JSON `{}` on deletes without fields. GET returns plural arrays; save returns a singular object; delete returns `{}`. Bodies below are JSON.
