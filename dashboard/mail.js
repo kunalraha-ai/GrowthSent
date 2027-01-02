@@ -227,6 +227,23 @@ async function importContacts(c){
   c.contactPreview=null;c.importNote='Import could not be confirmed. Refresh and preview again before retrying.';paint()
  }finally{c.importing=false}
 }
+function mailToolRecords(c,k,list){
+ const query=k==='templates'?(c.templateQuery||'').trim().toLowerCase():'';
+ const visible=query?list.filter(x=>[x.name,x.subject].some(value=>(value||'').toLowerCase().includes(query))):list;
+ if(list.length&&!visible.length)return '<p class="mail-tool-empty">No templates match this search.</p>';
+ const rows=visible.map(x=>{const key=esc(x.id||x.address);return '<li><div><strong>'+esc(x.name||x.address)+'</strong><p>'+esc(k==='contacts'?x.email:k==='templates'?x.subject:k==='signatures'?x.text:'Project mail label')+'</p></div><div class="mail-inline"><button type="button" class="button plain small" data-tool-edit="'+key+'" aria-label="Edit '+esc(x.name||x.address)+'">Edit</button><button type="button" class="button plain small" data-tool-delete="'+key+'" aria-label="Remove '+esc(x.name||x.address)+'">Remove</button></div></li>'}).join('');
+ return (rows?'<ul class="mail-records">'+rows+'</ul>':'<p class="mail-tool-empty">'+(k==='signatures'&&!c.boxes.length?'Add a mailbox in Mail settings before setting a signature.':'No '+toolTitles[k].toLowerCase()+(k==='contacts'&&c.contactQuery?' match this search.':' yet.'))+'</p>');
+}
+function updateTemplateSearch(input){
+ // Replace just the results so the editor keeps its selection and unsaved fields.
+ const results=document.getElementById('mail-template-results');
+ if(!results||mail.tab!=='templates'||!Array.isArray(mail.tools.templates))return;
+ mail.templateQuery=input.value;
+ results.innerHTML=mailToolRecords(mail,'templates',mail.tools.templates);
+}
+document.addEventListener('input',e=>{
+ if(e.target.id==='mail-template-search')updateTemplateSearch(e.target);
+});
 function mailToolsPage(){
  const c=mail,k=Object.hasOwn(toolTitles,c.tab)?c.tab:'contacts',list=c.tools[k],editing=c.toolEdit||{};
  const current=Array.isArray(list)?list.find(x=>String(x.id||x.address)===String(editing[k]||'')):null;
@@ -237,8 +254,9 @@ function mailToolsPage(){
   const fields=k==='contacts'?input('name','Name',120)+input('email','Email address',254,true,'email'):k==='labels'?input('name','Label name',48):k==='templates'?input('name','Template name',80)+input('subject','Subject',512,false)+area('body','Message',16000):'<label>Sending address<select name="address" '+(current?'disabled':'')+'>'+[...c.boxes,...c.aliases].map(a=>opt(a.address,a.address,a.address===x.address)).join('')+'</select></label>'+area('text','Plain-text signature',4000);
   editor='<form id="mail-tool-edit" class="mail-form mail-tool-edit" data-kind="'+k+'" data-key="'+esc(current?.id||current?.address||'')+'"><h3>'+(current?'Edit ':'Add ')+toolOne[k]+'</h3>'+fields+'<div class="mail-inline"><button class="button primary small">Save '+toolOne[k]+'</button>'+(current?mbtn('cancel-tool','Cancel edit'):'')+'</div><p class="form-err" role="alert"></p></form>'
  }
- const rows=Array.isArray(list)?list.map(x=>{const key=esc(x.id||x.address);return '<li><div><strong>'+esc(x.name||x.address)+'</strong><p>'+esc(k==='contacts'?x.email:k==='templates'?x.subject:k==='signatures'?x.text:'Project mail label')+'</p></div><div class="mail-inline"><button type="button" class="button plain small" data-tool-edit="'+key+'" aria-label="Edit '+esc(x.name||x.address)+'">Edit</button><button type="button" class="button plain small" data-tool-delete="'+key+'" aria-label="Remove '+esc(x.name||x.address)+'">Remove</button></div></li>'}).join(''):'';
- return '<main id="main" class="setup mail-settings"><div class="kicker">PROJECT MAIL</div><h1>Mail tools</h1><p>Your address book, reusable writing, and labels stay in this project.</p><nav class="mail-tabs" aria-label="Organizer sections">'+Object.entries(toolTitles).map(([key,title])=>'<button type="button" '+(key===k?'aria-current="page"':'')+' data-tool-tab="'+key+'">'+title+'</button>').join('')+'</nav><section class="setup-card mail-tool-card"><h2>'+toolTitles[k]+'</h2>'+(Array.isArray(list)?(k==='contacts'?contactImportPanel(c)+'<form id="mail-contact-search" class="mail-inline"><label>Find contact<input type="search" name="q" maxlength="120" value="'+esc(c.contactQuery||'')+'"></label><button class="button plain small">Find</button><button type="button" class="button plain small" data-mail-act="export-contacts"'+(list.length?'':' disabled')+'>'+(c.contactQuery?'Export filtered CSV':'Export CSV')+'</button><p class="form-err" role="alert"></p></form><p class="mail-note">'+(c.contactQuery?'Exports the currently filtered contacts shown below':'Exports the currently displayed contacts')+' as a local CSV file.</p>':'')+(rows?'<ul class="mail-records">'+rows+'</ul>':'<p class="mail-tool-empty">'+(k==='signatures'&&!c.boxes.length?'Add a mailbox in Mail settings before setting a signature.':'No '+toolTitles[k].toLowerCase()+(k==='contacts'&&c.contactQuery?' match this search.':' yet.'))+'</p>')+editor:'<p role="status">'+(c.busy?'Loading…':'This server did not return '+toolTitles[k].toLowerCase()+'.')+'</p>'+(!c.busy?mbtn('refresh','Retry') :''))+'</section></main>'
+ const search=k==='templates'?'<div class="mail-inline"><label>Find template by name or subject<input id="mail-template-search" type="search" aria-controls="mail-template-results" value="'+esc(c.templateQuery||'')+'"></label>'+mbtn('clear-template-search','Clear')+'</div>':'';
+ const records=Array.isArray(list)?mailToolRecords(c,k,list):'';
+ return '<main id="main" class="setup mail-settings"><div class="kicker">PROJECT MAIL</div><h1>Mail tools</h1><p>Your address book, reusable writing, and labels stay in this project.</p><nav class="mail-tabs" aria-label="Organizer sections">'+Object.entries(toolTitles).map(([key,title])=>'<button type="button" '+(key===k?'aria-current="page"':'')+' data-tool-tab="'+key+'">'+title+'</button>').join('')+'</nav><section class="setup-card mail-tool-card"><h2>'+toolTitles[k]+'</h2>'+(Array.isArray(list)?(k==='contacts'?contactImportPanel(c)+'<form id="mail-contact-search" class="mail-inline"><label>Find contact<input type="search" name="q" maxlength="120" value="'+esc(c.contactQuery||'')+'"></label><button class="button plain small">Find</button><button type="button" class="button plain small" data-mail-act="export-contacts"'+(list.length?'':' disabled')+'>'+(c.contactQuery?'Export filtered CSV':'Export CSV')+'</button><p class="form-err" role="alert"></p></form><p class="mail-note">'+(c.contactQuery?'Exports the currently filtered contacts shown below':'Exports the currently displayed contacts')+' as a local CSV file.</p>':'')+search+(k==='templates'?'<div id="mail-template-results" aria-live="polite">'+records+'</div>':records)+editor:'<p role="status">'+(c.busy?'Loading…':'This server did not return '+toolTitles[k].toLowerCase()+'.')+'</p>'+(!c.busy?mbtn('refresh','Retry') :''))+'</section></main>'
 }
 async function saveToolForm(f,fd,c){
  const kind=f.dataset.kind,key=f.dataset.key;if(!Object.hasOwn(toolTitles,kind))return;
@@ -420,7 +438,12 @@ async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;c
  el.disabled=true;
  if(act==='cancel-import'){if(!c.importing){c.contactPreview=null;paint()}return}
  if(act==='export-contacts'){exportContactsCsv(c);return}
- if(el.dataset.toolTab){c.tab=el.dataset.toolTab;c.toolEdit={};paint();return}
+ if(act==='clear-template-search'){
+  const input=document.getElementById('mail-template-search');
+  if(input){input.value='';updateTemplateSearch(input);input.focus()}
+  return
+ }
+ if(el.dataset.toolTab){if(el.dataset.toolTab!=='templates')c.templateQuery='';c.tab=el.dataset.toolTab;c.toolEdit={};paint();return}
  if(el.dataset.toolEdit){c.toolEdit={[c.tab||'contacts']:el.dataset.toolEdit};paint();document.querySelector('#mail-tool-edit input:not([disabled]),#mail-tool-edit textarea')?.focus();return}
  if(el.dataset.toolDelete){await deleteTool(c,el.dataset.toolDelete);return}
  if(act==='cancel-tool'){c.toolEdit={};paint();return}

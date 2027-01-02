@@ -5,12 +5,12 @@ const {webcrypto}=require('node:crypto');
 const origin=process.env.GROWTHSENT_TEST_ORIGIN,dataDir=process.env.GROWTHSENT_TEST_DATA;
 if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)||!dataDir) throw new Error('Use tests/run-dashboard-ui.py with an isolated local fixture');
 const hard=process.env.GROWTHSENT_BASELINE_UI!=='1',tag={classList:{add(){},remove(){},toggle(){}},addEventListener(){},setAttribute(){},focus(){},close(){}};
-let html='',cookie='',notices=[],folderOverride=null;const changed=[];
+let rootWrites=0,html='',cookie='',notices=[],folderOverride=null;const changed=[],inputHandlers=[];
 // Like a browser, each paint makes a new page checkbox with indeterminate off. Only dashboard code can turn it on.
 let pageBox=null,pageBoxFocused=null;
 const newPageBox=v=>{const input=v.match(/<input type="checkbox" id="mail-select-page"[^>]*>/)?.[0];return input?{checked:/ checked[ >]/.test(input),indeterminate:false,focus(){pageBoxFocused=this}}:null};
-const root={...tag,set innerHTML(v){html=v;pageBox=newPageBox(v)},get innerHTML(){return html},querySelector(){return null}};
-const document={...tag,title:'',addEventListener:(type,fn)=>{if(type==='change')changed.push(fn)},querySelector:k=>k==='#root'?root:k==='#toast'?{...tag,set textContent(v){notices.push(v)}}:tag,querySelectorAll:()=>[],getElementById:id=>id==='mail-select-page'?pageBox:null};
+const root={...tag,set innerHTML(v){rootWrites++;html=v;pageBox=newPageBox(v)},get innerHTML(){return html},querySelector(){return null}};
+const document={...tag,title:'',addEventListener:(type,fn)=>{if(type==='change')changed.push(fn);if(type==='input')inputHandlers.push(fn)},querySelector:k=>k==='#root'?root:k==='#toast'?{...tag,set textContent(v){notices.push(v)}}:tag,querySelectorAll:()=>[],getElementById:id=>id==='mail-select-page'?pageBox:null};
 const location={origin,hash:'#home'},history={replaceState(a,b,h){location.hash=h}};
 async function via(p,o={}){if(folderOverride&&p.endsWith('/mail/folders'))return folderOverride();const r=await fetch(origin+p,{...o,headers:{...o.headers,origin,connection:'close',...(cookie?{cookie}:{})}});const set=r.headers.get('set-cookie');if(set)cookie=set.split(';')[0];return r}
 const sandbox={document,URL,URLSearchParams,location,history,window:tag,console,setTimeout,clearTimeout,crypto:webcrypto,confirm:()=>true,matchMedia:()=>({matches:false}),FormData:class{constructor(f){this.data=f.values}get(n){return this.data[n]??null}},fetch:via};
@@ -205,7 +205,37 @@ if(process.env.GROWTHSENT_TEST_PRO_MAIL==='1'){
  await act('export-contacts');assert.equal(downloaded,'contacts-filtered.csv');assert.equal(exported.type,'text/csv;charset=utf-8');assert.match(notices.at(-1),/Exported 2 filtered contacts as CSV/);
  run("mail.tools.contacts=[]");exported=null;downloaded='';await act('export-contacts');assert.equal(exported,null);assert.match(notices.at(-1),/No contacts to export/);
  sandbox.URL.createObjectURL=origCreate;sandbox.URL.revokeObjectURL=origRevoke;sandbox.Blob=sandboxOrigBlob;document.createElement=origCreateEl;document.body=origBody;sandbox.fetch=origFetch;run("mail.contactQuery=''");await act('refresh');
- await act('',{toolTab:'templates'});await check(form('mail-tool-edit',{name:'Grant follow-up',subject:'Clarification',body:'Here are the details.'},{dataset:{kind:'templates',key:''}}));assert.match(html,/Grant follow-up/);
+ await act('',{toolTab:'templates'});
+ assert.match(html,/No templates yet/);
+ await check(form('mail-tool-edit',{name:'Grant follow-up',subject:'Clarification',body:'Here are the details.'},{dataset:{kind:'templates',key:''}}));
+ await check(form('mail-tool-edit',{name:'Welcome',subject:'Getting started',body:'Welcome aboard.'},{dataset:{kind:'templates',key:''}}));
+ const templateId=run("mail.tools.templates.find(t=>t.name==='Grant follow-up').id");
+ let templateFocusCalls=0;
+ const templateInput={id:'mail-template-search',value:'',focus(){templateFocusCalls++}},results={innerHTML:''},lookup=document.getElementById;
+ document.getElementById=id=>id==='mail-template-search'?templateInput:id==='mail-template-results'?results:lookup(id);
+ function filterTemplates(value){
+  templateInput.value=value;
+  for(const handler of inputHandlers)handler({type:'input',target:templateInput});
+  return results.innerHTML
+ }
+ assert.match(filterTemplates('  gRaNt '),/Grant follow-up/);assert.doesNotMatch(results.innerHTML,/Welcome/);
+ assert.match(filterTemplates('CLARIF'),/Grant follow-up/);assert.doesNotMatch(results.innerHTML,/Welcome/);
+ await act('',{toolEdit:templateId});assert.match(html,/Here are the details/);
+ // Replacing the root would discard unsaved editor fields even if the selected ID stays the same.
+ const editorWrites=rootWrites;
+ assert.match(filterTemplates('missing'),/No templates match this search/);
+ assert.equal(run('mail.toolEdit.templates'),templateId);
+ assert.equal(rootWrites,editorWrites,'Filtering must preserve the editor');
+ const focusBeforeClear=templateFocusCalls;
+ await act('clear-template-search');assert.equal(templateInput.value,'');
+ assert.equal(rootWrites,editorWrites,'Clearing must preserve the editor');
+ assert.equal(templateFocusCalls,focusBeforeClear+1,'Clear must refocus the template search field');
+ assert.match(results.innerHTML,/Grant follow-up/);assert.match(results.innerHTML,/Welcome/);
+ await act('cancel-tool');assert.doesNotMatch(html,/Here are the details/);
+ filterTemplates('missing');
+ await act('',{toolTab:'labels'});assert.doesNotMatch(html,/mail-template-search/);
+ await act('',{toolTab:'templates'});assert.match(html,/Grant follow-up/);assert.match(html,/Welcome/);
+ document.getElementById=lookup;
  await act('',{toolTab:'signatures'});await check(form('mail-tool-edit',{address:alias,text:'Best, Studio'},{dataset:{kind:'signatures',key:''}}));assert.match(html,/Best, Studio/);
  await act('',{toolTab:'labels'});await check(form('mail-tool-edit',{name:'Grants'},{dataset:{kind:'labels',key:''}}));const lid=run('mail.tools.labels[0].id');assert.match(html,/Grants/);
  await nav(url+'settings');assert.match(html,/Project storage/);
