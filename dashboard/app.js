@@ -36,6 +36,7 @@ let status='open', query='', offset=0, hasMore=false, drawer=false, reading=fals
 let epoch=0, listRun=0, detailRun=0, searchTimer=0, toastTimer=0, lastProject='', projectQuery='';
 let setupState=null,setupRun=0;
 const composeModes=new Map(),drafts=new Map();
+let draftOwnerPid='';
 const draftKey=(projectId,threadId,mode)=>JSON.stringify([projectId,threadId,mode]);
 const liveHost=()=>new URL(location.origin).protocol==='https:';
 let listBusy=false, detailBusy=false, listError='', detailError='', projectError='';
@@ -87,7 +88,7 @@ async function api(path,{method='GET',body,headers={}}={}){
  if(!r.ok){const e=new Error(typeof d.detail==='string'?d.detail:'Workspace request failed ('+r.status+').');e.status=r.status;throw e}
  return d
 }
-function resetBox(keepDrafts=false){resetMail();setupRun++;setupState=null;composeModes.clear();if(!keepDrafts)drafts.clear();supportWrite=null;clearTimeout(searchTimer);listRun++;detailRun++;pid='';selected='';data=null;rows=[];query='';projectQuery='';offset=0;status='open';hasMore=false;drawer=false;reading=false;listBusy=false;detailBusy=false;listError=detailError=projectError=''}
+function resetBox(keepDrafts=false){resetMail();setupRun++;setupState=null;composeModes.clear();if(!keepDrafts){drafts.clear();draftOwnerPid='';supportWrite=null}clearTimeout(searchTimer);listRun++;detailRun++;pid='';selected='';data=null;rows=[];query='';projectQuery='';offset=0;status='open';hasMore=false;drawer=false;reading=false;listBusy=false;detailBusy=false;listError=detailError=projectError=''}
 function fail(e){if(e.status===401){logoutLocal();return true}return false}
 function logoutLocal(){if(clerkConfigured&&founderAuthMode==='clerk'){location.assign('/sign-in.html');return}++epoch;resetBox();document.querySelectorAll('dialog[open]').forEach(d=>d.close());user=null;projects=[];lastProject='';view='login';paint();if(location.hash!=='#login')history.replaceState(null,'','#login')}
 function topBar(actions=''){return '<header class="project-top"><div class="project-top-inner">'+brand()+'<nav aria-label="Workspace navigation">'+actions+'</nav></div></header>'}
@@ -204,7 +205,7 @@ function paintList(){if(view!=='box')return;const old=root.querySelector('.threa
 function paintReader(){if(view!=='box')return;const old=root.querySelector('.reader');if(old)old.outerHTML=reader();root.querySelector('.desk')?.classList.toggle('reading',reading);updateReplyCount(document.getElementById('reply-text'))}
 function active(b,projectId){return b===epoch&&view==='box'&&pid===projectId}
 async function navigate(){
- const prevPid=pid,prevUserId=user?.id??null;
+ const prevPid=draftOwnerPid||pid,prevUserId=user?.id??null;
  const route=location.hash.slice(1).split('/');
  let nextPid='';if(route[0]==='project'){try{nextPid=decodeURIComponent(route[1]||'')}catch{nextPid=''}}
  const e=++epoch;resetBox(Boolean(prevPid&&nextPid===prevPid));document.querySelectorAll('dialog[open]').forEach(d=>d.close());
@@ -212,16 +213,17 @@ async function navigate(){
  view='wait';paint();
  try{
   if(!founderAuthMode){const cfg=await api('/auth-config');if(e!==epoch)return;if(!['local','clerk'].includes(cfg.mode))throw new Error('Cannot identify the workspace sign-in method.');if(cfg.mode==='clerk'){clerkConfigured=Boolean(cfg.publishable_key);await loadClerkClient(cfg)}if(e!==epoch)return;founderAuthMode=cfg.mode}
-  const identity=await api('/me');if(e!==epoch)return;user=identity.user;if((user?.id??null)!==prevUserId)drafts.clear();if(founderAuthMode==='clerk'&&user?.email?.endsWith('@identity.invalid'))user={...user,email:window.Clerk?.user?.primaryEmailAddress?.emailAddress||'Founder'};mailEnabled=identity.capabilities?.mail!==false;searchMode=identity.capabilities?.search==="atlas"?"atlas":"local";awsSetup=identity.capabilities?.aws_setup===true;
+  const identity=await api('/me');if(e!==epoch)return;user=identity.user;if((user?.id??null)!==prevUserId){drafts.clear();draftOwnerPid='';supportWrite=null}if(founderAuthMode==='clerk'&&user?.email?.endsWith('@identity.invalid'))user={...user,email:window.Clerk?.user?.primaryEmailAddress?.emailAddress||'Founder'};mailEnabled=identity.capabilities?.mail!==false;searchMode=identity.capabilities?.search==="atlas"?"atlas":"local";awsSetup=identity.capabilities?.aws_setup===true;
   const result=await api('/projects');if(e!==epoch)return;projects=result.projects;
-  if(route[0]!=='project'){drafts.clear();view='projects';paint();return}
+  if(route[0]!=='project'){drafts.clear();draftOwnerPid='';supportWrite=null;view='projects';paint();return}
   pid=nextPid;
-  if(!project()){drafts.clear();view='missing';paint();return}
+  if(!project()){drafts.clear();draftOwnerPid='';supportWrite=null;view='missing';paint();return}
+  draftOwnerPid=pid;
   if(route[2]==='mail'){lastProject=pid;if(!mailEnabled){view='mail-unavailable';paint();return}view='mail';await enterMail(route[3]);return}
   space=keys.concat('setup').includes(route[2])?route[2]:'inbox';
   lastProject=pid;view='box';if(space!=='setup')listBusy=true;paint();
   if(space==='setup'){await checkSetup()}else{await loadList(); if(e===epoch&&route[3]){if(route[3]===selected){reading=true;paintReader()}else{await openLinkedThread(route[3],e)}}}
- }catch(err){if(e!==epoch)return;drafts.clear();if(err.status===401){if(clerkConfigured&&founderAuthMode==='clerk'){location.assign('/sign-in.html');return}user=null;projects=[];lastProject='';view='login'}else{projectError=err.message;view='unavailable'}paint()}
+ }catch(err){if(e!==epoch)return;drafts.clear();draftOwnerPid='';supportWrite=null;if(err.status===401){if(clerkConfigured&&founderAuthMode==='clerk'){location.assign('/sign-in.html');return}user=null;projects=[];lastProject='';view='login'}else{projectError=err.message;view='unavailable'}paint()}
 }
 function clearSearch(){
  clearTimeout(searchTimer);
@@ -281,10 +283,11 @@ async function saveForm(f){
   }else if(f.id==='reply'){
    const body=String(fd.get('body')).trim();if(!body)throw new Error('Write a reply before sending.');
    if(!data||data.id!==id)return;
-   const imported=data.source_kind==='email',privateMode=imported||f.dataset.mode==='note', scope=[p,id,privateMode,body].join('\u0000');
+   const imported=data.source_kind==='email',privateMode=imported||f.dataset.mode==='note', scope=[p,id,privateMode,body].join('\u0000'),u=user?.id??null,key=draftKey(p,id,privateMode?'note':'reply');
    if(supportWrite?.scope!==scope)supportWrite={scope,key:crypto.randomUUID()};
    const d=await api(ws(p)+'/threads/'+enc(id)+(imported?'/notes':privateMode?'/private-notes':'/replies'),{method:'POST',headers:{'Idempotency-Key':supportWrite.key},body:{body}}); if(supportWrite?.scope===scope)supportWrite=null;
-   if(!active(b,p)||n!==detailRun||selected!==id)return;drafts.delete(draftKey(p,id,privateMode?'note':'reply'));data=d;rows=[d,...rows.filter(t=>t.id!==id)];paintList();paintReader();notify(privateMode?'Internal note saved. No message was sent to the visitor.':'Reply added to the visitor’s private conversation.')
+   if(!active(b,p)||n!==detailRun||selected!==id){const deleted=(user?.id??null)===u&&draftOwnerPid===p&&(drafts.get(key)||'').trim()===body;if(deleted){drafts.delete(key);if(view==='box'&&pid===p&&selected===id&&data?.id===id)paintReader()}return}
+   drafts.delete(key);data=d;rows=[d,...rows.filter(t=>t.id!==id)];paintList();paintReader();notify(privateMode?'Internal note saved. No message was sent to the visitor.':'Reply added to the visitor’s private conversation.')
   }
  }catch(err){if(b!==epoch||!f.isConnected)return;if(f.id!=='login'&&fail(err))return;formError(f,err.message)}
  finally{if(f.isConnected){delete f.dataset.busy;lock(f,false)}}
