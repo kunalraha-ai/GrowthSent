@@ -171,6 +171,20 @@ def add_label(body:Label, context=Depends(ctx)):
     return save(context, "labels", body)
 
 
+@router.get("/labels/messages")
+def multi_labelled_messages(
+    label_id: Annotated[list[ID], Query(min_length=1)],
+    match: Annotated[Literal["any", "all"], Query()] = "any",
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    context=Depends(ctx),
+):
+    tools, pid = context
+    distinct_ids = list(dict.fromkeys(label_id))
+    with errors():
+        return {"messages": tools.multi_label_messages(pid, distinct_ids, match=match, limit=limit, offset=offset)}
+
+
 @router.put("/labels/{identifier}")
 def edit_label(identifier:ID, body:Label, context=Depends(ctx)):
     return save(context, "labels", body, identifier)

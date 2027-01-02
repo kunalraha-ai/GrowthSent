@@ -18,6 +18,7 @@ The prefix is `/api/workspace/projects/{project_id}/mail/tools`. All operations 
 | /templates | GET, POST | List or add `{name,subject,body}`. |
 | /templates/{id} | PUT, DELETE | Replace or remove. |
 | /labels | GET, POST | List or add `{name}`. |
+| /labels/messages | GET | Filter native message summaries across 1–5 distinct `label_id` query parameters (`match=any\|all`, default `any`), newest matching assignment first; limit 1–100 (default 50), offset 0–100000. May include Trash until purged. |
 | /labels/{id} | PUT, DELETE | Rename `{name}` or remove. |
 | /labels/{id}/messages | GET | List native message summaries, newest label assignment first; limit 1–100 (default 50), offset 0–100000. May include Trash until purged. |
 | /bulk | POST | `{ids:[...],action,label_id?}`; actions: read, unread, star, unstar, archive, trash, inbox, add_label, remove_label. |

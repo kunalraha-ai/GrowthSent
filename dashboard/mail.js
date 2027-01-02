@@ -4,7 +4,7 @@ const mailFolders={inbox:'Inbox',drafts:'Drafts',outbox:'Outbox',sent:'Sent',arc
 const nativeMailFolders=['inbox','sent','drafts','archive','spam','trash'];
 const mailGlyph={inbox:'inbox',drafts:'chat',outbox:'clock',sent:'check',archive:'apps',spam:'privacy',trash:'dots',settings:'code',organize:'apps'};
 let mail, supportWrite=null;
-function resetMail(){mail={folder:'inbox',rows:[],domains:[],boxes:[],aliases:[],q:'',box:'',offset:0,more:false,detail:null,busy:true,error:'',listed:0,opened:0,settingsRun:0,countsRun:0,folderCounts:null,folderCountsState:'loading',selected:new Set(),thread:null,threadRun:0,labelId:'',tools:{},toolErrors:{},storage:undefined,storageRequest:null,bulkBusy:false,bulkNote:''}}
+function resetMail(){mail={folder:'inbox',rows:[],domains:[],boxes:[],aliases:[],q:'',box:'',offset:0,more:false,detail:null,busy:true,error:'',listed:0,opened:0,settingsRun:0,countsRun:0,folderCounts:null,folderCountsState:'loading',selected:new Set(),thread:null,threadRun:0,labelId:'',labelIds:[],labelMatch:'any',labelPick:[],labelPickMatch:'any',labelNames:{},labelFilterError:'',labelsRequest:null,tools:{},toolErrors:{},storage:undefined,storageRequest:null,bulkBusy:false,bulkNote:''}}
 function parseFolderCounts(d){
  if(!d||d.scope!=='project'||!d.folders||typeof d.folders!=='object'||Array.isArray(d.folders))return null;
  const out={};
@@ -46,11 +46,47 @@ function mailRange(c){
  const first=c.offset+1,last=c.offset+c.rows.length;
  return '<span class="pager-range"><span aria-hidden="true">'+first+'–'+last+'</span><span class="visually-hidden">Showing items '+first+' to '+last+'</span></span>'
 }
+function cacheLabelNames(c,list){
+ if(!Array.isArray(list))return;
+ c.labelNames||={};
+ for(const l of list)if(l?.id&&typeof l.name==='string')c.labelNames[l.id]=l.name;
+}
+function pruneLabelFilters(c){
+ if(!Array.isArray(c.tools.labels))return false;
+ cacheLabelNames(c,c.tools.labels);
+ const valid=new Set(c.tools.labels.map(l=>l.id));
+ if(c.labelId&&!valid.has(c.labelId))c.labelId='';
+ const before=c.labelIds||[];
+ const nextIds=[...new Set(before)].filter(id=>valid.has(id)).slice(0,5);
+ c.labelPick=[...new Set(c.labelPick||[])].filter(id=>valid.has(id)).slice(0,5);
+ c.labelIds=nextIds;
+ if(before.length&&nextIds.length<before.length){c.offset=0;c.selected.clear();c.bulkNote='';c.labelFilterError='One or more selected labels no longer exist. Removed unavailable label selection.';return true}
+ return false
+}
+function multiLabelPanel(c){
+ const hasMeta=Array.isArray(c.tools.labels),labels=hasMeta?c.tools.labels:[];
+ const hasActive=Boolean(c.labelId||(c.labelIds||[]).length||(c.labelPick||[]).length);
+ if(!hasMeta&&c.toolErrors.labels){
+  const retrying=Boolean(c.labelsRequest);
+  return '<div class="mail-notice mail-multi-err" role="alert"><p>Could not load labels: '+esc(c.toolErrors.labels)+'</p><div class="mail-inline"><button type="button" class="button plain small" data-mail-act="retry-labels"'+(retrying?' aria-disabled="true" disabled>Retrying…':'>Retry')+'</button>'+(hasActive?'<button type="button" class="button plain small" data-mail-act="clear-labels">Clear filter</button>':'')+'</div>'+(c.labelFilterError?'<p class="form-err">'+esc(c.labelFilterError)+'</p>':'')+'</div>';
+ }
+ if(!labels.length)return c.labelFilterError?'<p class="form-err mail-multi-err" role="alert">'+esc(c.labelFilterError)+'</p>':'';
+ const picked=new Set(c.labelPick||[]),atMax=picked.size>=5,match=c.labelPickMatch==='all'?'all':'any';
+ const canClear=Boolean(picked.size||(c.labelIds||[]).length||c.labelFilterError||match!=='any');
+ return '<form id="mail-multi-label" class="mail-multi-label" aria-label="Filter by multiple labels"><fieldset class="mail-multi-fieldset"><legend>Filter by multiple labels (up to 5)</legend><div class="mail-label-checks" role="group" aria-label="Labels">'+labels.map(l=>'<label class="mail-check"><input type="checkbox" name="label_id" value="'+esc(l.id)+'" '+(picked.has(l.id)?'checked ':atMax?'disabled ':'')+'><span>'+esc(l.name)+'</span></label>').join('')+'</div><fieldset class="mail-match-group"><legend>Match</legend><label class="mail-check"><input type="radio" name="match" value="any" '+(match==='any'?'checked ':'')+'><span>Any selected label</span></label><label class="mail-check"><input type="radio" name="match" value="all" '+(match==='all'?'checked ':'')+'><span>All selected labels</span></label></fieldset><div class="mail-inline"><button type="submit" class="button plain small">Apply</button><button type="button" class="button plain small" data-mail-act="clear-labels" '+(canClear?'':'disabled')+'>Clear filter</button></div><p class="form-err" role="alert">'+esc(c.labelFilterError||'')+'</p></fieldset></form>'
+}
 function mailList(){
- const c=mail,queue=c.folder==='outbox',tag=(c.tools.labels||[]).find(l=>l.id===c.labelId);
- const filters=queue?'':'<form id="mail-search" class="mail-search">'+(!tag?'<label for="mq">'+(c.advanced?.all?'Search all folders':'Search this folder')+'</label><div><input id="mq" type="search" name="q" maxlength="160" value="'+esc(c.q)+'" placeholder="'+(searchMode==="atlas"?"Sender, subject, message or filename":"Sender, subject or message")+'"><button class="button plain small">Search</button></div><label for="mbox-filter">Mailbox</label><select id="mbox-filter">'+opt('','All mailboxes',!c.box)+mailboxOptions()+'</select>'+advancedMail(c):'')+((c.tools.labels||[]).length?'<label for="mail-label-filter">Label</label><select id="mail-label-filter">'+opt('','No label filter',!tag)+(c.tools.labels||[]).map(l=>opt(l.id,l.name,l.id===c.labelId)).join('')+'</select>':'')+'<p class="form-err" role="alert"></p></form>';
+ const c=mail,queue=c.folder==='outbox',hasMeta=Array.isArray(c.tools.labels),labels=hasMeta?c.tools.labels:[];
+ const tag=labels.find(l=>l.id===c.labelId)||(c.labelId&&!hasMeta?{id:c.labelId,name:c.labelNames?.[c.labelId]||'Label'}:null);
+ const activeIds=tag?[]:(c.labelIds||[]);
+ const activeLabels=hasMeta?activeIds.map(id=>labels.find(l=>l.id===id)).filter(Boolean):activeIds.map(id=>({id,name:c.labelNames?.[id]||'Label '+id.slice(0,8)}));
+ const activeMulti=activeLabels.length>0;
+ const filters=queue?'':'<form id="mail-search" class="mail-search">'+(!tag&&!activeMulti?'<label for="mq">'+(c.advanced?.all?'Search all folders':'Search this folder')+'</label><div><input id="mq" type="search" name="q" maxlength="160" value="'+esc(c.q)+'" placeholder="'+(searchMode==="atlas"?"Sender, subject, message or filename":"Sender, subject or message")+'"><button class="button plain small">Search</button></div><label for="mbox-filter">Mailbox</label><select id="mbox-filter">'+opt('','All mailboxes',!c.box)+mailboxOptions()+'</select>'+advancedMail(c):'')+(labels.length?'<label for="mail-label-filter">Label</label><select id="mail-label-filter">'+opt('','No label filter',!tag)+labels.map(l=>opt(l.id,l.name,l.id===c.labelId)).join('')+'</select>':'')+'<p class="form-err" role="alert"></p></form>'+multiLabelPanel(c);
  const rows=c.rows.map(m=>'<div class="mail-row '+(!m.is_read&&!queue?'mail-unread':'')+'">'+(queue?'':'<label class="mail-select"><input type="checkbox" data-select-mail="'+esc(m.id)+'" aria-label="Select '+esc(m.subject||'message')+'" '+(c.selected.has(m.id)?'checked ':'')+(c.bulkBusy?'disabled':'')+'></label>')+'<button class="thread '+(c.detail?.id===m.id?'active':'')+'" data-mail-id="'+esc(m.id)+'"><span class="avatar inbox">'+icon(queue?'clock':m.starred?'star':'logo',17)+'</span><span class="thread-main"><span class="sender"><b>'+esc(queue?queueLabel(m.status):(m.from_addr||m.mailbox))+'</b></span><strong>'+esc(queue?'Submission '+m.id.slice(0,8):(m.subject||'(No subject)'))+'</strong><small>'+esc(queue?safeTime(m.updated):m.preview||'')+'</small></span></button></div>').join('');
- return '<section class="thread-list" aria-label="Mail items"><div class="list-head"><div class="list-title"><h1>'+esc(tag?tag.name:c.advanced?.all?'Search results':mailFolders[c.folder])+'</h1>'+mbtn('refresh','Refresh')+'</div><p>'+esc(queue?'Submissions and local worker status.':tag?'Labeled mail across this project’s folders.':c.advanced?.all?'Results from all folders in this project.':c.folder==='sent'?'Local transport accepted these messages.':'Project mail, kept separate from support conversations.')+'</p>'+filters+'</div>'+(!queue&&c.rows.length?mailBulkBar():'')+(c.bulkNote?'<p class="mail-notice" role="status">'+esc(c.bulkNote)+'</p>':'')+'<div class="rows" aria-busy="'+c.busy+'">'+(rows||'<div class="empty">'+icon(mailGlyph[c.folder],26)+'<p>'+esc(c.busy?'Loading…':tag?'No messages have this label.':(!queue&&(c.q||c.box||Object.values(c.advanced||{}).some(Boolean)))?'No messages match this search.':'Nothing in '+mailFolders[c.folder]+' yet.')+'</p></div>')+'</div>'+((c.more||c.offset)?'<nav class="pager" aria-label="Mail pages">'+(c.offset?mbtn('prev','Previous'):'')+mailRange(c)+(c.more?mbtn('next','Next'):'')+'</nav>':'')+'</section>'
+ const heading=tag?tag.name:activeMulti?'Labels ('+(c.labelMatch==='all'?'All':'Any')+'): '+activeLabels.map(l=>l.name).join(', '):c.advanced?.all?'Search results':mailFolders[c.folder];
+ const subtitle=queue?'Submissions and local worker status.':tag?'Labeled mail across this project’s folders.':activeMulti?(c.labelMatch==='all'?'Messages matching all '+activeLabels.length+' selected labels across this project’s folders.':'Messages matching any of '+activeLabels.length+' selected labels across this project’s folders.'):c.advanced?.all?'Results from all folders in this project.':c.folder==='sent'?'Local transport accepted these messages.':'Project mail, kept separate from support conversations.';
+ const emptyMsg=c.busy?'Loading…':tag?'No messages have this label.':activeMulti?(c.labelMatch==='all'?'No messages have all selected labels.':'No messages have any of these labels.'):(!queue&&(c.q||c.box||Object.values(c.advanced||{}).some(Boolean)))?'No messages match this search.':'Nothing in '+mailFolders[c.folder]+' yet.';
+ return '<section class="thread-list" aria-label="Mail items"><div class="list-head"><div class="list-title"><h1>'+esc(heading)+'</h1>'+mbtn('refresh','Refresh')+'</div><p>'+esc(subtitle)+'</p>'+filters+'</div>'+(!queue&&c.rows.length?mailBulkBar():'')+(c.bulkNote?'<p class="mail-notice" role="status">'+esc(c.bulkNote)+'</p>':'')+'<div class="rows" aria-busy="'+c.busy+'">'+(rows||'<div class="empty">'+icon(mailGlyph[c.folder],26)+'<p>'+esc(emptyMsg)+'</p></div>')+'</div>'+((c.more||c.offset)?'<nav class="pager" aria-label="Mail pages">'+(c.offset?mbtn('prev','Previous'):'')+mailRange(c)+(c.more?mbtn('next','Next'):'')+'</nav>':'')+'</section>'
 }
 function mailBulkBar(){
  const c=mail,all=c.rows.every(r=>c.selected.has(r.id)),k=c.selected.size;
@@ -266,7 +302,7 @@ async function previewPart(c,m,idx,trigger){
  const modal=document.createElement('dialog');modal.className='project-dialog mail-preview';modal.setAttribute('aria-labelledby','mail-preview-title');
  modal.innerHTML='<header><h2 id="mail-preview-title">Text preview: '+esc(name)+'</h2><button type="button" class="button plain small" data-act="cancel">Close</button></header><pre></pre>';modal.querySelector('pre').textContent=d.text;document.body.append(modal);modal.addEventListener('close',()=>{modal.remove();if(trigger.isConnected)trigger.focus()},{once:true});modal.showModal()
 }
-async function enterMail(folder){mail.folder=Object.hasOwn(mailFolders,folder)?folder:'inbox';paint();await refreshMail()}
+async function enterMail(folder){mail.folder=Object.hasOwn(mailFolders,folder)?folder:'inbox';mail.q='';mail.box='';mail.advanced={};mail.offset=0;mail.selected.clear();mail.bulkNote='';mail.labelId='';mail.labelIds=[];mail.labelMatch='any';mail.labelPick=[];mail.labelPickMatch='any';mail.labelFilterError='';mail.labelsRequest=null;paint();await refreshMail()}
 async function refreshFolderCounts(c,readFn){
  const n=++c.countsRun,fetcher=readFn||(p=>api(p));
  try{
@@ -282,8 +318,39 @@ async function refreshFolderCounts(c,readFn){
   c.folderCountsState='unavailable';
  }
 }
+async function retryLabelMetadata(c){
+ if(c.labelsRequest)return c.labelsRequest;
+ const run=c.settingsRun;
+ let req;
+ req=c.labelsRequest=(async()=>{
+  try{
+   const d=await api(mailPath('/tools/labels'));
+   if(!liveMail(c)||run!==c.settingsRun)return;
+   const list=Array.isArray(d?.labels)?d.labels:[];
+   c.tools.labels=list;
+   delete c.toolErrors.labels;
+   cacheLabelNames(c,list);
+   const pruned=pruneLabelFilters(c);
+   if(c.labelsRequest===req)c.labelsRequest=null;
+   if(pruned&&c.folder!=='settings'&&c.folder!=='organize'){
+    if(c.labelIds.length)await fetchMailList(c.detail?.id);
+    else{c.rows=[];c.more=false;paint()}
+   }else paint();
+  }catch(e){
+   if(!liveMail(c)||run!==c.settingsRun||fail(e))return;
+   c.toolErrors.labels=e.message;
+   if(c.labelsRequest===req)c.labelsRequest=null;
+   paint();
+  }finally{
+   if(c.labelsRequest===req)c.labelsRequest=null;
+  }
+ })();
+ paint();
+ return req;
+}
 async function refreshMail(){
- const c=mail,n=++c.settingsRun;c.bulkNote='';const prefix=mailPath();
+ const c=mail,n=++c.settingsRun;c.bulkNote='';c.labelsRequest=null;const prefix=mailPath();
+ cacheLabelNames(c,c.tools?.labels);
  const storage=c.folder==='settings'?fetchMailStorage(c):null;
  try {
   // Retry only idempotent reads after a transport interruption. Do not replay writes.
@@ -299,12 +366,38 @@ async function refreshMail(){
   if(!liveMail(c)||n!==c.settingsRun)return;
   c.domains=d.domains;c.boxes=b.mailboxes;c.aliases=a.aliases;c.tools={};c.toolErrors={};
   for(const [k,data,err] of optional){if(err)c.toolErrors[k]=err.message;else c.tools[k]=data[k]}
+  cacheLabelNames(c,c.tools.labels);
+  pruneLabelFilters(c);
   c.error='';if(c.folder==='settings'||c.folder==='organize'){c.busy=false;paint()}else await fetchMailList(c.detail?.id);
   await storage;
  }catch(e){if(n===c.settingsRun)mailFail(c,e)}
 }
-async function fetchMailList(keep){const c=mail,n=++c.listed; c.opened++;c.threadRun++;c.thread=null;c.detail=null;c.busy=true;c.error='';root.querySelector('.pager-range')?.remove();const queue=c.folder==='outbox';const args=new URLSearchParams({limit:String(pageSize+1),offset:String(c.offset)});if(!queue){args.set('folder',c.folder);if(c.q)args.set('q',c.q);if(c.box)args.set('mailbox',c.box);if(!c.labelId){const x=c.advanced||{};if(x.all)args.set('folder','all');for(const k of ['sender','subject','after','before','has_attachments','unread','starred'])if(x[k])args.set(k,String(x[k]))}}
- try{const d=c.labelId&&!queue?await api(mailPath('/tools/labels/'+enc(c.labelId)+'/messages?limit='+enc(String(pageSize+1))+'&offset='+enc(String(c.offset)))):await api(mailPath((queue?'/outbox?':Object.values(c.advanced||{}).some(Boolean)?'/search?':'/messages?')+args));if(!liveMail(c)||n!==c.listed)return;const arr=queue?d.deliveries:d.messages;c.more=arr.length>pageSize;c.rows=arr.slice(0,pageSize);c.selected=new Set([...c.selected].filter(id=>c.rows.some(r=>r.id===id)));c.busy=false;paint();if(keep&&c.rows.some(r=>r.id===keep))await openMailItem(keep,reading);else if(reading){reading=false;paint()}}catch(e){if(n===c.listed)mailFail(c,e)}}
+async function fetchMailList(keep){const c=mail,n=++c.listed;c.opened++;c.threadRun++;c.thread=null;c.detail=null;c.busy=true;c.error='';root.querySelector('.pager-range')?.remove();const queue=c.folder==='outbox';pruneLabelFilters(c);const useMulti=!queue&&!c.labelId&&Array.isArray(c.labelIds)&&c.labelIds.length>0;const args=new URLSearchParams({limit:String(pageSize+1),offset:String(c.offset)});if(!queue&&!useMulti){args.set('folder',c.folder);if(c.q)args.set('q',c.q);if(c.box)args.set('mailbox',c.box);if(!c.labelId){const x=c.advanced||{};if(x.all)args.set('folder','all');for(const k of ['sender','subject','after','before','has_attachments','unread','starred'])if(x[k])args.set(k,String(x[k]))}}
+ try{
+  let d;
+  if(c.labelId&&!queue){d=await api(mailPath('/tools/labels/'+enc(c.labelId)+'/messages?limit='+enc(String(pageSize+1))+'&offset='+enc(String(c.offset))))}
+  else if(useMulti){const lp=new URLSearchParams();for(const id of c.labelIds)lp.append('label_id',id);lp.set('match',c.labelMatch==='all'?'all':'any');lp.set('limit',String(pageSize+1));lp.set('offset',String(c.offset));d=await api(mailPath('/tools/labels/messages?'+lp))}
+  else{d=await api(mailPath((queue?'/outbox?':Object.values(c.advanced||{}).some(Boolean)?'/search?':'/messages?')+args))}
+  if(!liveMail(c)||n!==c.listed)return;
+  const arr=queue?d.deliveries:d.messages;c.more=arr.length>pageSize;c.rows=arr.slice(0,pageSize);c.selected=new Set([...c.selected].filter(id=>c.rows.some(r=>r.id===id)));c.busy=false;paint();if(keep&&c.rows.some(r=>r.id===keep))await openMailItem(keep,reading);else if(reading){reading=false;paint()}
+ }catch(e){
+  if(!liveMail(c)||n!==c.listed)return;
+  if(useMulti&&e.status===404&&!fail(e)){
+   let pruned=false;
+   c.offset=0;c.rows=[];c.more=false;c.selected.clear();c.bulkNote='';reading=false;
+   try{
+    const fresh=await api(mailPath('/tools/labels'));
+    if(!liveMail(c)||n!==c.listed)return;
+    c.tools.labels=fresh.labels||[];delete c.toolErrors.labels;pruned=pruneLabelFilters(c);
+   }catch(refreshErr){if(!liveMail(c)||n!==c.listed||fail(refreshErr))return;c.labelIds=[];c.labelPick=[];mailFail(c,refreshErr);return}
+   c.labelFilterError='One or more selected labels no longer exist. Removed unavailable label selection.';
+   if(pruned&&c.labelIds.length)return fetchMailList();
+   if(!pruned){c.labelIds=[];c.labelPick=[]}
+   c.error='';c.busy=false;paint();return
+  }
+  mailFail(c,e)
+ }
+}
 async function openMailItem(id,drill=true){const c=mail,n=++c.opened,queue=c.folder==='outbox';try{const r=await api(mailPath((queue?'/outbox/':'/messages/')+enc(id)));if(!liveMail(c)||n!==c.opened)return;c.threadRun++;if(c.thread?.id!==r.message?.thread_id)c.thread=null;c.detail=queue?r.delivery:r.message;reading=drill;paint()}catch(e){if(n===c.opened)mailFail(c,e)}}
 function importNotice(t){const s=t.email_source||{};return '<p class="mail-notice">Internal copy of received email. The sender is unverified. Attachments remain in Mail. '+(s.body_truncated===true?'Text shortened to '+esc(s.copied_text_chars)+' of '+esc(s.original_text_chars)+' characters. ':s.body_truncated===null?'Original text length unavailable. ':'')+'Notes are never sent to the sender.</p>'}
 async function openLinkedThread(id,e){
@@ -412,7 +505,19 @@ async function saveMailForm(f,submitter){const c=mail,b=epoch,id=c?.detail?.id,f
   if(f.id==='mail-tool-edit'){await saveToolForm(f,fd,c);return}
   if(f.id==='mail-bulk'){await applyBulk(c,String(fd.get('action')||''));return}
   if(f.id==='mail-contact-search'){const q=String(fd.get('q')||'').trim(),n=++c.settingsRun,r=await api(mailPath('/tools/contacts?q='+enc(q)));if(liveMail(c)&&n===c.settingsRun){c.contactQuery=q;c.tools.contacts=r.contacts;c.toolEdit={};paint()}return}
-  if(f.id==='mail-search'){const advanced={all:fd.get('scope')==='all',sender:String(fd.get('sender')||'').trim(),subject:String(fd.get('subject')||'').trim(),after:String(fd.get('after')||''),before:String(fd.get('before')||''),has_attachments:!!fd.get('has_attachments'),unread:!!fd.get('unread'),starred:!!fd.get('starred')};if(advanced.after&&advanced.before&&advanced.after>=advanced.before)throw new Error('The before date must be later than the start date.');c.advanced=advanced;c.labelId='';c.selected.clear();c.bulkNote='';c.q=String(fd.get('q')||'').trim();c.offset=0;reading=false;await fetchMailList();return}
+  if(f.id==='mail-search'){const advanced={all:fd.get('scope')==='all',sender:String(fd.get('sender')||'').trim(),subject:String(fd.get('subject')||'').trim(),after:String(fd.get('after')||''),before:String(fd.get('before')||''),has_attachments:!!fd.get('has_attachments'),unread:!!fd.get('unread'),starred:!!fd.get('starred')};if(advanced.after&&advanced.before&&advanced.after>=advanced.before)throw new Error('The before date must be later than the start date.');c.advanced=advanced;c.labelId='';c.labelIds=[];c.labelMatch='any';c.labelPick=[];c.labelPickMatch='any';c.labelFilterError='';c.selected.clear();c.bulkNote='';c.q=String(fd.get('q')||'').trim();c.offset=0;reading=false;await fetchMailList();return}
+  if(f.id==='mail-multi-label'){
+   const domChecked=[...(f.querySelectorAll?.('input[name="label_id"]:checked')||[])].map(x=>x.value);
+   const rawPicked=domChecked.length?domChecked:(Array.isArray(f.values?.label_id)?f.values.label_id:(c.labelPick||[]));
+   const valid=new Set((c.tools.labels||[]).map(l=>l.id));
+   const picked=[...new Set(rawPicked)].filter(id=>valid.has(id));
+   if(!picked.length){c.labelFilterError='Select at least one label to filter.';throw new Error(c.labelFilterError)}
+   if(picked.length>5){c.labelFilterError='Select at most 5 labels.';throw new Error(c.labelFilterError)}
+   const match=(f.querySelector?.('input[name="match"]:checked')?.value||fd.get('match')||c.labelPickMatch)==='all'?'all':'any';
+   c.labelId='';c.q='';c.box='';c.advanced={};c.selected.clear();c.bulkNote='';
+   c.labelPick=picked;c.labelPickMatch=match;c.labelIds=picked;c.labelMatch=match;c.labelFilterError='';
+   c.offset=0;reading=false;await fetchMailList();return
+  }
   if(f.id==='mail-compose'){
    if(f._mailContext&&f._mailContext!==c)throw new Error('Mailbox changed. Reopen compose.');const fields=await composePayload(f,fd,c);if(!liveMail(c)||!f.isConnected)return;
    const edit=f.dataset.mode==='edit',reply=['reply','reply-all'].includes(f.dataset.mode),draft=submitter?.value==='draft';const original=f._original;
@@ -433,6 +538,7 @@ async function saveMailForm(f,submitter){const c=mail,b=epoch,id=c?.detail?.id,f
 async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;const act=el.dataset.mailAct,m=c.detail;if(act==='copy-dns'||act==='copy-sender'){const text=act==='copy-sender'?(m?.from_addr||''):(el.dataset.copyText||'');if(act==='copy-sender'&&!text)return;try{await navigator.clipboard.writeText(text);notify(act==='copy-sender'?'Sender address copied to clipboard.':'Copied to clipboard.')}catch{notify('Copy failed. Select the text and copy it manually.')}return}const id=m?.id;
  try{
  if(act==='retry-storage'){if(c.folder==='settings')await fetchMailStorage(c);return}
+ if(act==='retry-labels'){await retryLabelMetadata(c);return}
  el.disabled=true;
  if(act==='cancel-import'){if(!c.importing){c.contactPreview=null;paint()}return}
  if(act==='export-contacts'){exportContactsCsv(c);return}
@@ -447,6 +553,7 @@ async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;c
  if(el.dataset.mailId){await openMailItem(el.dataset.mailId);return}
  if(el.dataset.disableAlias){if(!confirm('Disable this alias? Previously received mail stays in the mailbox.'))return;await api(mailPath('/aliases/disable'),{method:'POST',body:{address:el.dataset.disableAlias}});if(liveMail(c))await refreshMail();return}
  if(act==='refresh'){await refreshMail();return}
+ if(act==='clear-labels'){c.labelId='';c.labelIds=[];c.labelMatch='any';c.labelPick=[];c.labelPickMatch='any';c.labelFilterError='';c.rows=[];c.more=false;c.selected.clear();c.bulkNote='';c.offset=0;reading=false;await fetchMailList();return}
  if(act==='prev'||act==='next'){c.selected.clear();c.bulkNote='';c.offset=Math.max(0,c.offset+(act==='next'?pageSize:-pageSize));reading=false;await fetchMailList();return}
  if(['compose','edit-draft','reply-mail','reply-all','forward'].includes(act)){await startCompose(el,({compose:'new','edit-draft':'edit','reply-mail':'reply'})[act]||act);return}
  if(!m)return;
@@ -467,7 +574,19 @@ document.addEventListener('submit',e=>{if(e.target.id.startsWith('mail-')||e.tar
 document.addEventListener('change',e=>{
  if(view!=='mail')return;const t=e.target,c=mail;
  if(t.id==='mail-project'){go(dest(t.value,'mail/'+c.folder));return}
- if(t.id==='mbox-filter'||t.id==='mail-label-filter'){c.selected.clear();c.bulkNote='';if(t.id==='mbox-filter')c.box=t.value;else{c.labelId=t.value;c.q='';c.box='';c.advanced={}}c.offset=0;reading=false;fetchMailList();return}
+ if(t.id==='mbox-filter'||t.id==='mail-label-filter'){c.selected.clear();c.bulkNote='';if(t.id==='mbox-filter')c.box=t.value;else{c.labelId=t.value;c.labelIds=[];c.labelMatch='any';c.labelPick=[];c.labelPickMatch='any';c.labelFilterError='';c.q='';c.box='';c.advanced={}}c.offset=0;reading=false;fetchMailList();return}
+ if((t.closest?.('#mail-multi-label')||t.form?.id==='mail-multi-label')&&(t.name==='label_id'||t.name==='match')){
+  if(t.name==='label_id'){
+   const next=new Set(c.labelPick||[]);
+   if(t.checked){if(!next.has(t.value)&&next.size>=5){t.checked=false;c.labelFilterError='Select at most 5 labels.';paint();[...(root.querySelectorAll?.('#mail-multi-label input[name="label_id"]')||[])].find(x=>x.value===t.value)?.focus();return}next.add(t.value)}
+   else next.delete(t.value);
+   c.labelPick=[...next];
+  }else c.labelPickMatch=t.value==='all'?'all':'any';
+  c.labelFilterError='';paint();
+  const sel=t.name==='label_id'?'#mail-multi-label input[name="label_id"]':'#mail-multi-label input[name="match"]';
+  [...(root.querySelectorAll?.(sel)||[])].find(x=>x.value===t.value)?.focus();
+  return
+ }
  if(t.id==='mail-select-page'||t.dataset.selectMail){if(c.bulkBusy)return;if(t.id==='mail-select-page'){c.selected=new Set(t.checked?c.rows.map(m=>m.id):[])}else if(t.checked)c.selected.add(t.dataset.selectMail);else c.selected.delete(t.dataset.selectMail);c.bulkNote='';paint();document.getElementById('mail-select-page')?.focus();return}
  if(t.classList.contains('compose-contact')||t.classList.contains('compose-template'))fillCompose(t,t.closest('form'));
 });

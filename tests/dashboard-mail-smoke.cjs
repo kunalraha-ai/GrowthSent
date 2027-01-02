@@ -307,6 +307,179 @@ await act('next');run('mail.rows.forEach(m=>mail.selected.add(m.id))');await sav
 assert.equal(box(),null);sandbox.fetch=recorded;await act('prev');tick(0);assert.deepEqual(box(),mixed);
 await nav(pages+'archive');assert.equal(run('mail.rows.length'),5);assert.deepEqual(box(),none,'folder with rows');tick(0);assert.deepEqual(box(),mixed);
 assert.deepEqual(writes,[]);sandbox.fetch=via;
+// Multi-label filtering UI: placement outside #mail-search, escaping, any/all & 5-label limit, mutual exclusion, pagination/refresh, clear, outbox hiding, stale response & deleted-label 404 recovery.
+await nav('#projects');await save(form('project-form',{name:'Multi label UI',origin:''}));const ml=location.hash.split('/')[1],mlUrl='#project/'+ml+'/mail/',mlServer='/api/workspace/projects/'+ml+'/mail';
+const seedMulti=`import sys
+from growthsent_workspace.mail_store import MailStore
+from growthsent_workspace.mail_inbound import ingest
+from growthsent_workspace.mail_productivity import ProductivityStore
+store,pid,box=MailStore(sys.argv[1]),sys.argv[2],"owner@ml.test"
+store.verify_domain(pid,"ml.test",store.create_domain(pid,"ml.test")["txt_value"]);store.create_mailbox(pid,box)
+for n in range(1,46):
+    ingest(store,rcpt_to=[box],envelope_from="guest@fixture.test",raw=f"From: guest@fixture.test\\r\\nTo: {box}\\r\\nSubject: ML note {n:02}\\r\\n\\r\\nSynthetic body.".encode(),delivery_id=f"ml-{n}")
+tools=ProductivityStore(store)
+names=["<XSS & Alert>","Grants","Partners","Press","Legal","Extra","TempDelete"]
+lids=[tools.save(pid,"labels",{"name":name})["id"] for name in names]
+mids=[m["id"] for m in store.list_messages(pid,limit=100)]
+tools.bulk(pid,mids,"add_label",lids[0])
+tools.bulk(pid,mids[:2],"add_label",lids[1])
+tools.bulk(pid,mids[:1],"add_label",lids[6])`;
+python('-c',seedMulti,dataDir,ml);
+await nav(mlUrl+'inbox');
+const byName=n=>run('mail.tools.labels.find(l=>l.name==='+JSON.stringify(n)+').id');
+const mlIds=['<XSS & Alert>','Grants','Partners','Press','Legal','Extra','TempDelete'].map(byName);
+const [lXss,lGrants,,,,lExtra,lDel]=mlIds;
+const searchBlock=html.match(/<form id="mail-search"[\s\S]*?<\/form>/)?.[0]||'';
+assert.ok(searchBlock);assert.doesNotMatch(searchBlock,/mail-multi-label/);
+const multiBlock=html.match(/<form id="mail-multi-label"[\s\S]*?<\/form>/)?.[0]||'';
+assert.ok(multiBlock);assert.ok(html.indexOf(multiBlock)>html.indexOf(searchBlock));
+assert.match(multiBlock,/&lt;XSS &amp; Alert&gt;/);assert.doesNotMatch(html,/<XSS/);
+assert.match(multiBlock,/Any selected label/);assert.match(multiBlock,/All selected labels/);
+const pickMulti=(name,value,checked=true)=>{const target={form:{id:'mail-multi-label'},name,value,checked,dataset:{}};for(const fn of changed)fn({target});return target};
+for(const lid of mlIds.slice(0,5))pickMulti('label_id',lid,true);
+assert.equal(run('mail.labelPick.length'),5);
+assert.match(html,new RegExp('value="'+lExtra+'"[^>]*disabled'));
+const overCap=pickMulti('label_id',lExtra,true);
+assert.equal(overCap.checked,false);assert.equal(run('mail.labelPick.length'),5);assert.match(html,/Select at most 5 labels/);
+pickMulti('match','all');assert.equal(run('mail.labelPickMatch'),'all');
+for(const lid of mlIds.slice(0,5))pickMulti('label_id',lid,false);
+assert.equal(run('mail.labelPick.length'),0);
+const emptyMulti=form('mail-multi-label',{match:'all'});
+sandbox.f=emptyMulti;await run('saveMailForm(f,{})');assert.match(emptyMulti.error.textContent,/Select at least one label/);
+await save(form('mail-search',{q:'ML note'}));assert.equal(run('mail.q'),'ML note');
+let multiRequests=[];
+sandbox.fetch=(p,o)=>{if(p.includes('/tools/labels/messages?'))multiRequests.push(new URL(origin+p));return via(p,o)};
+pickMulti('label_id',lXss,true);pickMulti('label_id',lGrants,true);pickMulti('match','all');
+await save(form('mail-multi-label',{match:'all'}));
+assert.equal(multiRequests.length,1);
+assert.deepEqual(multiRequests[0].searchParams.getAll('label_id'),[lXss,lGrants]);
+assert.equal(multiRequests[0].searchParams.get('match'),'all');
+assert.equal(run('mail.q'),'');assert.equal(run('mail.labelId'),'');assert.equal(run('mail.rows.length'),2);
+assert.match(html,/Labels \(All\): &lt;XSS &amp; Alert&gt;, Grants/);assert.doesNotMatch(html,/id="mq"/);
+pickMulti('match','any');await save(form('mail-multi-label',{match:'any'}));
+assert.equal(multiRequests.length,2);
+assert.deepEqual(multiRequests[1].searchParams.getAll('label_id'),[lXss,lGrants]);
+assert.equal(multiRequests[1].searchParams.get('match'),'any');
+assert.equal(run('mail.rows.length'),40);assert.equal(range(),'1–40');
+await act('next');assert.equal(multiRequests.length,3);
+assert.deepEqual(multiRequests[2].searchParams.getAll('label_id'),[lXss,lGrants]);
+assert.equal(multiRequests[2].searchParams.get('match'),'any');
+assert.equal(run('mail.rows.length'),5);assert.equal(range(),'41–45');
+await act('refresh');assert.equal(multiRequests.length,4);
+assert.deepEqual(multiRequests[3].searchParams.getAll('label_id'),[lXss,lGrants]);
+assert.equal(range(),'41–45');
+await change('mail-label-filter',lGrants);
+assert.equal(run('mail.labelIds.length'),0);assert.equal(run('mail.labelPick.length'),0);
+assert.equal(run('mail.labelId'),lGrants);assert.equal(run('mail.rows.length'),2);
+pickMulti('label_id',lXss,true);pickMulti('label_id',lGrants,true);pickMulti('match','any');
+await save(form('mail-multi-label',{match:'any'}));
+assert.equal(run('mail.labelId'),'');assert.equal(run('mail.rows.length'),40);
+await save(form('mail-search',{q:'ML note 01'}));
+assert.equal(run('mail.labelIds.length'),0);assert.equal(run('mail.labelPick.length'),0);
+pickMulti('label_id',lXss,true);pickMulti('match','any');
+await save(form('mail-multi-label',{match:'any'}));
+assert.equal(run('mail.rows.length'),40);
+await act('clear-labels');
+assert.equal(run('mail.labelIds.length'),0);assert.equal(run('mail.labelPick.length'),0);
+assert.equal(run('mail.labelMatch'),'any');assert.equal(run('mail.offset'),0);
+assert.match(html,/id="mq"/);assert.equal(range(),'1–40');
+await nav(mlUrl+'outbox');assert.doesNotMatch(html,/id="mail-multi-label"/);
+await nav(mlUrl+'inbox');
+pickMulti('label_id',lXss,true);pickMulti('label_id',lDel,true);pickMulti('match','any');
+await save(form('mail-multi-label',{match:'any'}));
+assert.equal(run('mail.rows.length'),40);
+let releaseStale,staleAsked;const staleGate=new Promise(r=>releaseStale=r),staleWait=new Promise(r=>staleAsked=r);
+let holdFirst=true;
+sandbox.fetch=(p,o)=>{if(holdFirst&&p.includes('/tools/labels/messages?')){holdFirst=false;staleAsked();return staleGate}return via(p,o)};
+const staleReq=act('next');await staleWait;
+pickMulti('label_id',lDel,false);pickMulti('label_id',lGrants,true);pickMulti('match','all');
+await save(form('mail-multi-label',{match:'all'}));
+assert.equal(run('mail.rows.length'),2);
+releaseStale(new Response(JSON.stringify({messages:Array.from({length:40},(_,i)=>({id:'stale-'+i,subject:'Stale'}))}),{status:200}));
+await staleReq;
+assert.equal(run('mail.rows.length'),2);assert.doesNotMatch(html,/Stale/);
+sandbox.fetch=via;
+const delResp=await via(mlServer+'/tools/labels/'+lDel,{method:'DELETE',headers:{'Content-Type':'application/json'},body:'{}'});
+assert.equal(delResp.status,200);
+pickMulti('label_id',lGrants,false);pickMulti('label_id',lDel,true);pickMulti('match','any');
+await save(form('mail-multi-label',{match:'any'}));
+assert.deepEqual([...run('mail.labelIds')],[lXss]);
+assert.deepEqual([...run('mail.labelPick')],[lXss]);
+assert.match(html,/One or more selected labels no longer exist/);
+// Verify 404 recovery resets offset=0, clears selection, re-fetches once with remaining valid labels, and skips re-fetch if none remain.
+const lPartners=mlIds[2];
+pickMulti('label_id',lGrants,true);pickMulti('match','any');
+await save(form('mail-multi-label',{match:'any'}));
+assert.equal(run('mail.rows.length'),40);assert.equal(range(),'1–40');
+run('mail.selected.add(mail.rows[0].id)');assert.equal(run('mail.selected.size'),1);
+assert.equal((await via(mlServer+'/tools/labels/'+lGrants,{method:'DELETE',headers:{'Content-Type':'application/json'},body:'{}'})).status,200);
+let recoveryReqs=[];
+sandbox.fetch=(p,o)=>{if(p.includes('/tools/labels/messages?'))recoveryReqs.push(new URL(origin+p));return via(p,o)};
+await act('next');
+assert.equal(recoveryReqs.length,2);
+assert.deepEqual(recoveryReqs[0].searchParams.getAll('label_id'),[lXss,lGrants]);
+assert.equal(recoveryReqs[0].searchParams.get('offset'),'40');
+assert.deepEqual(recoveryReqs[1].searchParams.getAll('label_id'),[lXss]);
+assert.equal(recoveryReqs[1].searchParams.get('offset'),'0');
+assert.equal(run('mail.offset'),0);assert.equal(run('mail.selected.size'),0);
+assert.deepEqual([...run('mail.labelIds')],[lXss]);assert.equal(run('mail.rows.length'),40);assert.equal(range(),'1–40');
+assert.match(html,/One or more selected labels no longer exist/);
+await act('clear-labels');
+pickMulti('label_id',lPartners,true);await save(form('mail-multi-label',{match:'any'}));
+assert.equal((await via(mlServer+'/tools/labels/'+lPartners,{method:'DELETE',headers:{'Content-Type':'application/json'},body:'{}'})).status,200);
+recoveryReqs=[];
+await save(form('mail-multi-label',{match:'any'}));
+assert.equal(recoveryReqs.length,1);
+assert.equal(run('mail.labelIds.length'),0);assert.equal(run('mail.rows.length'),0);
+assert.equal(run('mail.offset'),0);assert.equal(run('mail.selected.size'),0);
+assert.match(html,/One or more selected labels no longer exist/);
+sandbox.fetch=via;
+const multiMailCss=await (await via('/mail.css')).text();
+assert.match(multiMailCss,/\.thread-list:has\(\.mail-multi-label,\.mail-multi-err\)>\.list-head\{overflow:visible;max-height:none\}/);
+// Partial label-metadata 503 while All multi-label filter is active (including Archive messages): preserve filter heading + Clear filter + Retry, recover on 200, and clear cleanly to actual Inbox.
+const lPress=mlIds[3];
+await act('clear-labels');
+const allTargetId=run('mail.rows[0].id');
+assert.equal((await via(mlServer+'/tools/bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:[allTargetId],action:'add_label',label_id:lPress})})).status,200);
+assert.equal((await via(mlServer+'/tools/bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:[allTargetId],action:'archive'})})).status,200);
+pickMulti('label_id',lXss,true);pickMulti('label_id',lPress,true);pickMulti('match','all');
+await save(form('mail-multi-label',{match:'all'}));
+assert.equal(run('mail.rows.length'),1);assert.equal(run('mail.rows[0].id'),allTargetId);assert.equal(run('mail.rows[0].folder'),'archive');
+assert.match(html,/Labels \(All\): &lt;XSS &amp; Alert&gt;, Press/);
+let labelMeta503=true;
+sandbox.fetch=(p,o)=>{if(labelMeta503&&p.endsWith('/tools/labels'))return jsonResp(503,{detail:'Label metadata unavailable'});return via(p,o)};
+await act('refresh');
+assert.doesNotMatch(html,/<h1>Inbox<\/h1>/);
+assert.match(html,/<h1>Labels \(All\): &lt;XSS &amp; Alert&gt;, Press<\/h1>/);
+assert.match(html,/Messages matching all 2 selected labels/);
+assert.equal(run('mail.rows.length'),1);assert.equal(run('mail.rows[0].folder'),'archive');
+assert.match(html,/role="alert"[^>]*>[\s\S]*Could not load labels: Label metadata unavailable/);
+assert.match(html,/data-mail-act="retry-labels"[^>]*>Retry<\/button>/);
+assert.match(html,/data-mail-act="clear-labels"[^>]*>Clear filter<\/button>/);
+labelMeta503=false;
+await act('retry-labels');
+assert.doesNotMatch(html,/Could not load labels/);
+assert.doesNotMatch(html,/data-mail-act="retry-labels"/);
+assert.match(html,/id="mail-multi-label"/);
+assert.match(html,/<h1>Labels \(All\): &lt;XSS &amp; Alert&gt;, Press<\/h1>/);
+assert.equal(run('mail.labelMatch'),'all');assert.deepEqual([...run('mail.labelIds')],[lXss,lPress]);
+assert.equal(run('mail.rows.length'),1);assert.equal(run('mail.rows[0].id'),allTargetId);
+// Clear filter while in the degraded 503 state must fetch the actual Inbox folder before showing Inbox heading.
+labelMeta503=true;
+await act('refresh');
+assert.match(html,/<h1>Labels \(All\): &lt;XSS &amp; Alert&gt;, Press<\/h1>/);
+assert.match(html,/data-mail-act="clear-labels"[^>]*>Clear filter<\/button>/);
+await act('clear-labels');
+assert.match(html,/<h1>Inbox<\/h1>/);
+assert.equal(run('mail.labelIds.length'),0);
+assert.ok(run('mail.rows.every(r=>r.folder==="inbox")'));
+assert.ok(!run('mail.rows.some(r=>r.id==='+JSON.stringify(allTargetId)+')'));
+assert.match(html,/data-mail-act="retry-labels"/);
+labelMeta503=false;
+await act('retry-labels');
+assert.doesNotMatch(html,/Could not load labels/);
+assert.match(html,/id="mail-multi-label"/);
+sandbox.fetch=via;
 await run("signout({isConnected:true})");await nav(url+'inbox');assert.match(html,/Sign in/);assert.doesNotMatch(html,/Synthetic customer note/);
 console.log('PASS: served violet dashboard controller + real authenticated HTTP + loopback SMTP, domain challenge/CLI verification, mailbox/alias, received attachment, folder/search/flags, email-to-ticket'+(hard?' and private note':'')+', edit draft, queue/cancel/capture, visible page range, mixed page selection, projects and signout');process.exit(0)
 })().catch(e=>{console.error(e);process.exit(1)});

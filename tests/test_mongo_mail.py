@@ -222,3 +222,207 @@ def test_real_local_replica_parallel_replay_and_rollback(tmp_path):
         assert not s.list_messages("p",folder="drafts")
     finally:
         assert name.startswith("gs_test_");db.client.drop_database(name);db.close()
+
+
+def _mongo_tools_ctx(native):
+    app = create_app(mongo_storage=native, base_origin=W)
+    s = app.state.mail_store
+    c = app.state.catalog
+    pwd = "Synthetic-testing-only-3613"
+    user = c.add_user("alpha-tools@owner.test", pwd)
+    other = c.add_user("beta-tools@owner.test", pwd)
+    p = c.create_project(user["id"], "one", ORIGIN)["id"]
+    p2 = c.create_project(other["id"], "two", ORIGIN)["id"]
+    provision(s, p)
+    return app, s, p, p2, user["email"], other["email"], pwd
+
+
+def _mongo_login(client, email, pwd):
+    r = client.post("/api/workspace/login", json={"email": email, "password": pwd}, headers={"Origin": W})
+    assert r.status_code == 200, r.text
+
+
+def _mongo_post(client, path, body):
+    return client.post(path, json=body, headers={"Origin": W})
+
+
+def test_mongo_multi_label_filter_any_all_single_and_empty(native, monkeypatch):
+    import growthsent_workspace.mail_productivity as mp
+    app, s, p, _, u_email, _, pwd = _mongo_tools_ctx(native)
+    base = f"/api/workspace/projects/{p}/mail/tools"
+    long_body = "Synthetic body prefix " + ("x" * 200)
+    m1 = s.save_draft(p, A, {
+        "subject": "One",
+        "text": long_body,
+        "attachments": [{"filename": "note.txt", "content_type": "text/plain", "data": b"synthetic"}],
+    })["id"]
+    m2 = s.save_draft(p, A, {"subject": "Two", "text": "Second preview"})["id"]
+    m3 = s.save_draft(p, A, {"subject": "Three", "text": "Third preview"})["id"]
+    m4 = s.save_draft(p, A, {"subject": "Four", "text": "Fourth preview"})["id"]
+
+    with TestClient(app, base_url=W) as client:
+        _mongo_login(client, u_email, pwd)
+        l1 = _mongo_post(client, base + "/labels", {"name": "Alpha"}).json()["label"]["id"]
+        l2 = _mongo_post(client, base + "/labels", {"name": "Beta"}).json()["label"]["id"]
+        l3 = _mongo_post(client, base + "/labels", {"name": "Gamma"}).json()["label"]["id"]
+        l_empty = _mongo_post(client, base + "/labels", {"name": "Unused"}).json()["label"]["id"]
+
+        ticks = iter(f"2026-12-31T10:00:0{i}.000000+00:00" for i in range(1, 10))
+        monkeypatch.setattr(mp, "_now", lambda: next(ticks))
+
+        for lid, mids in ((l1, [m1]), (l1, [m2]), (l2, [m2]), (l2, [m3]), (l3, [m4]), (l3, [m1])):
+            r = _mongo_post(client, base + "/bulk", {"action": "add_label", "ids": mids, "label_id": lid})
+            assert r.status_code == 200, r.text
+
+        single_r = client.get(base + f"/labels/{l1}/messages")
+        assert single_r.status_code == 200, single_r.text
+        single_expected = single_r.json()["messages"]
+        assert [m["id"] for m in single_expected] == [m2, m1]
+
+        for params in ([("label_id", l1)], [("label_id", l1), ("match", "any")], [("label_id", l1), ("match", "all")]):
+            r = client.get(base + "/labels/messages", params=params)
+            assert r.status_code == 200, r.text
+            assert r.json()["messages"] == single_expected
+
+        r_default = client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)])
+        r_any = client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("match", "any")])
+        assert r_default.status_code == 200, r_default.text
+        assert r_any.status_code == 200, r_any.text
+        any_msgs = r_default.json()["messages"]
+        assert any_msgs == r_any.json()["messages"]
+        assert [m["id"] for m in any_msgs] == [m3, m2, m1]
+
+        summary_m1 = next(m for m in any_msgs if m["id"] == m1)
+        assert summary_m1["preview"] == long_body[:160]
+        assert "text" not in summary_m1
+        assert "body" not in summary_m1
+        assert "raw" not in summary_m1
+        assert "attachments" not in summary_m1
+
+        r_all = client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("match", "all")])
+        assert r_all.status_code == 200, r_all.text
+        assert [m["id"] for m in r_all.json()["messages"]] == [m2]
+
+        for params in (
+            [("label_id", l2), ("label_id", l3), ("match", "all")],
+            [("label_id", l_empty), ("match", "any")],
+            [("label_id", l_empty), ("label_id", l1), ("match", "all")],
+        ):
+            r = client.get(base + "/labels/messages", params=params)
+            assert r.status_code == 200, r.text
+            assert r.json()["messages"] == []
+
+
+def test_mongo_multi_label_filter_dedup_limit_and_validation(native):
+    app, s, p, _, u_email, _, pwd = _mongo_tools_ctx(native)
+    base = f"/api/workspace/projects/{p}/mail/tools"
+    mid = s.save_draft(p, A, {"subject": "Dedupe test", "text": "Synthetic"})["id"]
+
+    with TestClient(app, base_url=W) as client:
+        _mongo_login(client, u_email, pwd)
+        lids = [_mongo_post(client, base + "/labels", {"name": f"L{i}"}).json()["label"]["id"] for i in range(6)]
+        assert _mongo_post(client, base + "/bulk", {"action": "add_label", "ids": [mid], "label_id": lids[0]}).status_code == 200
+        assert _mongo_post(client, base + "/bulk", {"action": "add_label", "ids": [mid], "label_id": lids[4]}).status_code == 200
+
+        repeated_five = [("label_id", x) for x in (lids[0], lids[1], lids[0], lids[2], lids[3], lids[4])]
+        r_five = client.get(base + "/labels/messages", params=repeated_five)
+        assert r_five.status_code == 200, r_five.text
+        assert [m["id"] for m in r_five.json()["messages"]] == [mid]
+
+        r_all = client.get(base + "/labels/messages", params=[("label_id", lids[0]), ("label_id", lids[0]), ("label_id", lids[4]), ("match", "all")])
+        assert r_all.status_code == 200, r_all.text
+        assert [m["id"] for m in r_all.json()["messages"]] == [mid]
+
+        assert client.get(base + "/labels/messages", params=[("label_id", x) for x in lids]).status_code == 422
+        assert client.get(base + "/labels/messages").status_code == 422
+        for bad_id in ("", "not-hex", "A" * 32, "g" * 32, lids[0][:-1]):
+            assert client.get(base + "/labels/messages", params=[("label_id", bad_id)]).status_code == 422
+        for bad_match in ("", "ALL", "xor", "none"):
+            assert client.get(base + "/labels/messages", params=[("label_id", lids[0]), ("match", bad_match)]).status_code == 422
+        for bad_page in ({"limit": 0}, {"limit": 101}, {"limit": -1}, {"offset": -1}, {"offset": 100001}):
+            assert client.get(base + "/labels/messages", params=[("label_id", lids[0]), *bad_page.items()]).status_code == 422
+
+
+def test_mongo_multi_label_filter_pagination_tiebreak_and_lifecycle(native, monkeypatch):
+    import growthsent_workspace.mail_productivity as mp
+    app, s, p, _, u_email, _, pwd = _mongo_tools_ctx(native)
+    base = f"/api/workspace/projects/{p}/mail/tools"
+    mids = [s.save_draft(p, A, {"subject": f"Msg {i}", "text": "Synthetic"})["id"] for i in range(5)]
+
+    with TestClient(app, base_url=W) as client:
+        _mongo_login(client, u_email, pwd)
+        l1 = _mongo_post(client, base + "/labels", {"name": "Tag1"}).json()["label"]["id"]
+        l2 = _mongo_post(client, base + "/labels", {"name": "Tag2"}).json()["label"]["id"]
+
+        eq_ts = "2026-12-31T12:00:00.000000+00:00"
+        monkeypatch.setattr(mp, "_now", lambda: eq_ts)
+        _mongo_post(client, base + "/bulk", {"action": "add_label", "ids": [mids[0], mids[1]], "label_id": l1})
+        _mongo_post(client, base + "/bulk", {"action": "add_label", "ids": [mids[2], mids[3]], "label_id": l2})
+        _mongo_post(client, base + "/bulk", {"action": "add_label", "ids": [mids[1]], "label_id": l2})
+
+        newer_ts = "2026-12-31T12:05:00.000000+00:00"
+        monkeypatch.setattr(mp, "_now", lambda: newer_ts)
+        _mongo_post(client, base + "/bulk", {"action": "add_label", "ids": [mids[4]], "label_id": l1})
+
+        expected_order = [mids[4], *sorted(mids[:4], reverse=True)]
+        r_full = client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("limit", 100)])
+        assert r_full.status_code == 200, r_full.text
+        assert [m["id"] for m in r_full.json()["messages"]] == expected_order
+
+        paged = []
+        for off in (0, 2, 4):
+            r_page = client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("limit", 2), ("offset", off)])
+            assert r_page.status_code == 200, r_page.text
+            paged.extend(m["id"] for m in r_page.json()["messages"])
+        assert paged == expected_order
+        r_past = client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("limit", 2), ("offset", 6)])
+        assert r_past.status_code == 200, r_past.text
+        assert r_past.json()["messages"] == []
+
+        assert _mongo_post(client, base + "/bulk", {"action": "remove_label", "ids": [mids[1]], "label_id": l1}).json()["updated"] == [mids[1]]
+        assert client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2), ("match", "all")]).json()["messages"] == []
+        any_after_remove = [m["id"] for m in client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]).json()["messages"]]
+        assert mids[1] in any_after_remove
+
+        _mongo_post(client, base + "/bulk", {"action": "trash", "ids": [mids[4]]})
+        assert mids[4] in [m["id"] for m in client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]).json()["messages"]]
+        s.purge_message(p, mids[4])
+        assert mids[4] not in [m["id"] for m in client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]).json()["messages"]]
+
+        assert client.request("DELETE", base + "/labels/" + l1, json={}, headers={"Origin": W}).status_code == 200
+        assert client.get(base + "/labels/messages", params=[("label_id", l1), ("label_id", l2)]).status_code == 404
+        l2_only = [m["id"] for m in client.get(base + "/labels/messages", params=[("label_id", l2)]).json()["messages"]]
+        assert set(l2_only) == {mids[1], mids[2], mids[3]}
+
+
+def test_mongo_multi_label_filter_auth_and_generic_404_isolation(native):
+    app, _, p, p2, u_email, o_email, pwd = _mongo_tools_ctx(native)
+    base = f"/api/workspace/projects/{p}/mail/tools"
+    other = f"/api/workspace/projects/{p2}/mail/tools"
+
+    with TestClient(app, base_url=W) as client, TestClient(app, base_url=W) as foreign, TestClient(app, base_url=W) as anon:
+        _mongo_login(client, u_email, pwd)
+        _mongo_login(foreign, o_email, pwd)
+
+        l_own = _mongo_post(client, base + "/labels", {"name": "Own"}).json()["label"]["id"]
+        l_del = _mongo_post(client, base + "/labels", {"name": "Deleted"}).json()["label"]["id"]
+        assert client.request("DELETE", base + "/labels/" + l_del, json={}, headers={"Origin": W}).status_code == 200
+        l_foreign = _mongo_post(foreign, other + "/labels", {"name": "Foreign"}).json()["label"]["id"]
+        l_unknown = uuid4().hex
+
+        assert anon.get(base + "/labels/messages", params=[("label_id", l_own)]).status_code == 401
+        assert foreign.get(base + "/labels/messages", params=[("label_id", l_own)]).status_code == 404
+
+        r_unknown = client.get(base + "/labels/messages", params=[("label_id", l_unknown)])
+        r_deleted = client.get(base + "/labels/messages", params=[("label_id", l_del)])
+        r_foreign = client.get(base + "/labels/messages", params=[("label_id", l_foreign)])
+        assert r_unknown.status_code == 404
+        assert r_deleted.status_code == 404
+        assert r_foreign.status_code == 404
+        assert r_unknown.json() == r_deleted.json() == r_foreign.json()
+
+        for bad_lid in (l_unknown, l_del, l_foreign):
+            for mode in ("any", "all"):
+                resp = client.get(base + "/labels/messages", params=[("label_id", l_own), ("label_id", bad_lid), ("match", mode)])
+                assert resp.status_code == 404
+                assert resp.json() == r_unknown.json()
