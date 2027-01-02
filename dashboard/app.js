@@ -87,7 +87,7 @@ async function api(path,{method='GET',body,headers={}}={}){
  if(!r.ok){const e=new Error(typeof d.detail==='string'?d.detail:'Workspace request failed ('+r.status+').');e.status=r.status;throw e}
  return d
 }
-function resetBox(){resetMail();setupRun++;setupState=null;composeModes.clear();drafts.clear();supportWrite=null;clearTimeout(searchTimer);listRun++;detailRun++;pid='';selected='';data=null;rows=[];query='';projectQuery='';offset=0;status='open';hasMore=false;drawer=false;reading=false;listBusy=false;detailBusy=false;listError=detailError=projectError=''}
+function resetBox(keepDrafts=false){resetMail();setupRun++;setupState=null;composeModes.clear();if(!keepDrafts)drafts.clear();supportWrite=null;clearTimeout(searchTimer);listRun++;detailRun++;pid='';selected='';data=null;rows=[];query='';projectQuery='';offset=0;status='open';hasMore=false;drawer=false;reading=false;listBusy=false;detailBusy=false;listError=detailError=projectError=''}
 function fail(e){if(e.status===401){logoutLocal();return true}return false}
 function logoutLocal(){if(clerkConfigured&&founderAuthMode==='clerk'){location.assign('/sign-in.html');return}++epoch;resetBox();document.querySelectorAll('dialog[open]').forEach(d=>d.close());user=null;projects=[];lastProject='';view='login';paint();if(location.hash!=='#login')history.replaceState(null,'','#login')}
 function topBar(actions=''){return '<header class="project-top"><div class="project-top-inner">'+brand()+'<nav aria-label="Workspace navigation">'+actions+'</nav></div></header>'}
@@ -204,21 +204,24 @@ function paintList(){if(view!=='box')return;const old=root.querySelector('.threa
 function paintReader(){if(view!=='box')return;const old=root.querySelector('.reader');if(old)old.outerHTML=reader();root.querySelector('.desk')?.classList.toggle('reading',reading);updateReplyCount(document.getElementById('reply-text'))}
 function active(b,projectId){return b===epoch&&view==='box'&&pid===projectId}
 async function navigate(){
- const e=++epoch;resetBox();document.querySelectorAll('dialog[open]').forEach(d=>d.close());const route=location.hash.slice(1).split('/');
+ const prevPid=pid,prevUserId=user?.id??null;
+ const route=location.hash.slice(1).split('/');
+ let nextPid='';if(route[0]==='project'){try{nextPid=decodeURIComponent(route[1]||'')}catch{nextPid=''}}
+ const e=++epoch;resetBox(Boolean(prevPid&&nextPid===prevPid));document.querySelectorAll('dialog[open]').forEach(d=>d.close());
  if(!route[0]||route[0]==='home'){view='home';paint();return}
  view='wait';paint();
  try{
   if(!founderAuthMode){const cfg=await api('/auth-config');if(e!==epoch)return;if(!['local','clerk'].includes(cfg.mode))throw new Error('Cannot identify the workspace sign-in method.');if(cfg.mode==='clerk'){clerkConfigured=Boolean(cfg.publishable_key);await loadClerkClient(cfg)}if(e!==epoch)return;founderAuthMode=cfg.mode}
-  const identity=await api('/me');if(e!==epoch)return;user=identity.user;if(founderAuthMode==='clerk'&&user?.email?.endsWith('@identity.invalid'))user={...user,email:window.Clerk?.user?.primaryEmailAddress?.emailAddress||'Founder'};mailEnabled=identity.capabilities?.mail!==false;searchMode=identity.capabilities?.search==="atlas"?"atlas":"local";awsSetup=identity.capabilities?.aws_setup===true;
+  const identity=await api('/me');if(e!==epoch)return;user=identity.user;if((user?.id??null)!==prevUserId)drafts.clear();if(founderAuthMode==='clerk'&&user?.email?.endsWith('@identity.invalid'))user={...user,email:window.Clerk?.user?.primaryEmailAddress?.emailAddress||'Founder'};mailEnabled=identity.capabilities?.mail!==false;searchMode=identity.capabilities?.search==="atlas"?"atlas":"local";awsSetup=identity.capabilities?.aws_setup===true;
   const result=await api('/projects');if(e!==epoch)return;projects=result.projects;
-  if(route[0]!=='project'){view='projects';paint();return}
-  try{pid=decodeURIComponent(route[1]||'')}catch{pid=''}
-  if(!project()){view='missing';paint();return}
+  if(route[0]!=='project'){drafts.clear();view='projects';paint();return}
+  pid=nextPid;
+  if(!project()){drafts.clear();view='missing';paint();return}
   if(route[2]==='mail'){lastProject=pid;if(!mailEnabled){view='mail-unavailable';paint();return}view='mail';await enterMail(route[3]);return}
   space=keys.concat('setup').includes(route[2])?route[2]:'inbox';
   lastProject=pid;view='box';if(space!=='setup')listBusy=true;paint();
   if(space==='setup'){await checkSetup()}else{await loadList(); if(e===epoch&&route[3]){if(route[3]===selected){reading=true;paintReader()}else{await openLinkedThread(route[3],e)}}}
- }catch(err){if(e!==epoch)return;if(err.status===401){if(clerkConfigured&&founderAuthMode==='clerk'){location.assign('/sign-in.html');return}user=null;projects=[];lastProject='';view='login'}else{projectError=err.message;view='unavailable'}paint()}
+ }catch(err){if(e!==epoch)return;drafts.clear();if(err.status===401){if(clerkConfigured&&founderAuthMode==='clerk'){location.assign('/sign-in.html');return}user=null;projects=[];lastProject='';view='login'}else{projectError=err.message;view='unavailable'}paint()}
 }
 function clearSearch(){
  clearTimeout(searchTimer);

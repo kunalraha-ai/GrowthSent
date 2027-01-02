@@ -34,12 +34,28 @@ const assert=require('node:assert/strict'), vm=require('node:vm'), crypto=requir
  const ticket=await create.json(),id=ticket.thread.id;
  const visitor=async()=>await (await fetch(origin+'/p/'+p+'/api/requests/'+id,{headers:{Authorization:'Bearer '+ticket.access_token}})).json();
  await nav('#project/'+p+'/bugs/'+id);assert.equal(run('reading'),true);
+ const typeDraft=(mode,value)=>{for(const fn of handlers.input)fn({target:{id:'reply-text',value,form:{dataset:{mode}}}})};
+ typeDraft('reply','Unsent reply draft');typeDraft('note','Unsent note draft');
+ await nav('#project/'+p+'/billing');await nav('#project/'+p+'/bugs/'+id);
+ assert.equal(run(`drafts.get(draftKey(${JSON.stringify(p)},${JSON.stringify(id)},'reply'))`),'Unsent reply draft');
+ assert.equal(run(`drafts.get(draftKey(${JSON.stringify(p)},${JSON.stringify(id)},'note'))`),'Unsent note draft');
+ assert.match(run('reader()'),/Unsent reply draft/);
  await save(form('reply',{body:'Visible answer'},{mode:'reply'}));
+ assert.equal(run(`drafts.has(draftKey(${JSON.stringify(p)},${JSON.stringify(id)},'reply'))`),false);
+ assert.equal(run(`drafts.get(draftKey(${JSON.stringify(p)},${JSON.stringify(id)},'note'))`),'Unsent note draft');
  await save(form('reply',{body:'Internal context'},{mode:'note'}));
+ assert.equal(run(`drafts.has(draftKey(${JSON.stringify(p)},${JSON.stringify(id)},'note'))`),false);
  assert.match(run('reader()'),/You · internal note/);assert.match(run('reader()'),/Internal context/);
  let guest=await visitor();assert.ok(guest.messages.some(m=>m.body==='Visible answer'));assert.ok(!guest.messages.some(m=>m.body==='Internal context'));
  await save(form('move-ticket',{space:'billing'}));assert.match(run('listPane()'),/No bug reports/);
  await nav('#project/'+p+'/billing');assert.equal(run('data.id'),id);assert.equal(run('data.space'),'billing');
+ typeDraft('reply','Discard on project change');
+ await nav('#project/'+run(`projects.find(x=>x.name==='Range 45').id`)+'/inbox');
+ assert.equal(run('drafts.size'),0);
+ await nav('#project/'+p+'/billing/'+id);
+ typeDraft('reply','Discard on logout');run('logoutLocal()');
+ assert.equal(run('drafts.size'),0);
+ await nav('#project/'+p+'/billing');
 
  // Result range: 45 and 81 synthetic conversations seeded by test_dashboard_support_flow.py.
  const click=dataset=>Promise.all(handlers.click.map(fn=>fn({target:{closest:s=>s==='button'?{dataset}:null}})));
