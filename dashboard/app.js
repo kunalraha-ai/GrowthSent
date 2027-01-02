@@ -179,10 +179,37 @@ function supportComposer(t,imported,visitor){
  return '<form id="reply" data-mode="'+mode+'" class="reply '+(privateMode?'private-mode':'')+'">'+choice+'<label for="reply-text">'+(privateMode?'Internal note':'Reply to '+esc(visitor))+'</label><textarea id="reply-text" name="body" rows="2" required maxlength="8000" aria-describedby="'+countId+'" placeholder="'+(privateMode?'Write an internal note…':'Write a reply…')+'">'+esc(drafts.get(draftKey(pid,t.id,mode))||'')+'</textarea><small id="'+countId+'" class="reply-count"></small><p role="alert" class="form-err"></p><div><small>'+icon('privacy',14)+' '+(privateMode?'Only your support desk can see this.':'Visible to the visitor in this conversation.')+'</small><button type="submit" class="button primary small">'+(privateMode?'Add internal note':'Send reply')+'</button></div></form>'
 }
 function moveForm(t){return '<form id="move-ticket" class="move-ticket"><label>Space <select name="space">'+['general','apps','billing','privacy','bugs'].map(k=>opt(k,label(k),t.space===k)).join('')+'</select></label><button class="button plain small" type="submit">Move</button><small class="form-err" role="alert"></small></form>'}
+function formatTranscript(t,includeNotes=false){
+ const visitor=who(t.name),lines=['Subject: '+t.subject,'Space: '+label(t.space),'Status: '+(t.status==='closed'?'Closed':'Open'),''];
+ for(const m of t.messages||[]){
+  if(m.kind==='internal_note'&&!includeNotes)continue;
+  const sender=m.kind==='internal_note'?'You (internal note)':m.kind==='imported_email'?'Imported email (unverified)':m.author==='owner'?'You':visitor;
+  lines.push('['+when(m.created_at)+'] '+sender+':');
+  lines.push(String(m.body||''));
+  lines.push('');
+ }
+ return lines.join('\n').trimEnd()+'\n';
+}
+function downloadTranscript(){
+ if(!data)return;
+ const box=root.querySelector('#transcript-include-notes');
+ const includeNotes=Boolean(box?.checked);
+ const text=formatTranscript(data,includeNotes);
+ const blob=new Blob([text],{type:'text/plain;charset=utf-8'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;
+ a.download='conversation-'+String(data.id||'transcript').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,24)+'.txt';
+ a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+ notify(includeNotes?'Transcript downloaded (with private notes).':'Transcript downloaded (visitor-visible messages only).');
+}
 function reader(){
  const t=data; if(!t)return '<section class="reader reader-empty" aria-label="Reading pane">'+(reading?'<button class="button plain small mobile-back" data-act="back">Back to messages</button>':'')+'<span class="feature-icon">'+icon(detailBusy?'clock':'inbox',25)+'</span><h2>'+esc(detailBusy?'Opening conversation…':detailError?'Could not open conversation':'No conversation selected')+'</h2><p>'+esc(detailError||(!detailBusy?'Choose a conversation to read and reply.':''))+'</p>'+(detailError?'<button class="button plain small" data-act="retry-detail">Retry</button>':'')+'</section>';
  const closed=t.status==='closed',visitor=who(t.name),imported=t.source_kind==='email';
- return '<section class="reader" aria-label="Reading pane"><div class="reader-toolbar"><button class="iconbtn mobile-back" aria-label="Back to messages" data-act="back">'+icon('back')+'</button><span class="trail">'+esc(label(t.space))+' <span> / </span> Conversation</span><div class="icon-actions">'+(!imported?'<button class="button plain small" data-act="revoke">Revoke visitor link</button>':'')+'<button class="button plain small" data-act="toggle">'+icon(closed?'clock':'check',16)+' '+(closed?'Reopen':'Close')+'</button></div></div><div class="letter"><div class="letter-tags">'+badge(t.space)+'<span class="status '+(closed?'done':'')+'">'+(closed?'Closed':'Open')+'</span></div><h2>'+esc(t.subject)+'</h2><div class="author"><span class="avatar '+cls(t.space)+'">'+esc(initials(visitor))+'</span><span><b>'+esc(visitor)+'</b><small>'+esc(imported?'Imported email · sender unverified':t.source_path||'Website widget')+'</small></span><time>'+esc(when(t.created_at))+'</time></div>'+(imported?importNotice(t):moveForm(t))+'<div class="conversation-messages" aria-label="Conversation messages">'+(t.messages||[]).map(m=>'<article class="reply-note '+(m.kind==='internal_note'?'private-msg':m.author==='owner'?'owner-msg':'visitor-msg')+'"><b>'+esc(m.kind==='internal_note'?'You · internal note':m.kind==='imported_email'?'Imported email · unverified':m.author==='owner'?'You':visitor)+'</b><p>'+esc(m.body)+'</p><small>'+esc(when(m.created_at))+'</small></article>').join('')+'</div></div>'+(closed?'<p class="closed-note">This conversation is closed. Reopen it to continue.</p>':supportComposer(t,imported,visitor))+'</section>'
+ const hasNotes=(t.messages||[]).some(m=>m.kind==='internal_note');
+ const exportCtrl='<span class="export-transcript">'+(hasNotes?'<label class="inline-check"><input id="transcript-include-notes" type="checkbox"> Include notes</label>':'')+'<button class="button plain small" type="button" data-act="download-transcript">Download transcript</button></span>';
+ return '<section class="reader" aria-label="Reading pane"><div class="reader-toolbar"><button class="iconbtn mobile-back" aria-label="Back to messages" data-act="back">'+icon('back')+'</button><span class="trail">'+esc(label(t.space))+' <span> / </span> Conversation</span><div class="icon-actions">'+exportCtrl+(!imported?'<button class="button plain small" data-act="revoke">Revoke visitor link</button>':'')+'<button class="button plain small" data-act="toggle">'+icon(closed?'clock':'check',16)+' '+(closed?'Reopen':'Close')+'</button></div></div><div class="letter"><div class="letter-tags">'+badge(t.space)+'<span class="status '+(closed?'done':'')+'">'+(closed?'Closed':'Open')+'</span></div><h2>'+esc(t.subject)+'</h2><div class="author"><span class="avatar '+cls(t.space)+'">'+esc(initials(visitor))+'</span><span><b>'+esc(visitor)+'</b><small>'+esc(imported?'Imported email · sender unverified':t.source_path||'Website widget')+'</small></span><time>'+esc(when(t.created_at))+'</time></div>'+(imported?importNotice(t):moveForm(t))+'<div class="conversation-messages" aria-label="Conversation messages">'+(t.messages||[]).map(m=>'<article class="reply-note '+(m.kind==='internal_note'?'private-msg':m.author==='owner'?'owner-msg':'visitor-msg')+'"><b>'+esc(m.kind==='internal_note'?'You · internal note':m.kind==='imported_email'?'Imported email · unverified':m.author==='owner'?'You':visitor)+'</b><p>'+esc(m.body)+'</p><small>'+esc(when(m.created_at))+'</small></article>').join('')+'</div></div>'+(closed?'<p class="closed-note">This conversation is closed. Reopen it to continue.</p>':supportComposer(t,imported,visitor))+'</section>'
 }
 paths.refresh='<path d="M3 10a9 9 0 1 1 .7 6M3 4v6h6"/>';
 function mailbox(){
@@ -312,6 +339,7 @@ document.addEventListener('click',async e=>{
  if(el.dataset.status){status=el.dataset.status;offset=0;await loadList();return}
  if(el.dataset.edit){edit(el,el.dataset.edit);return}
  switch(el.dataset.act){
+  case 'download-transcript':downloadTranscript();break;
   case 'features':document.getElementById('features')?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});break;
   case 'clerk-signin':if(clerkConfigured){location.assign('/sign-in.html');break}try{await window.Clerk.redirectToSignIn({redirectUrl:location.origin+location.pathname+'#projects'})}catch{notify('Clerk sign-in could not start.')}break;
   case 'logout':await signout(el);break;
