@@ -147,6 +147,24 @@ assert.match(html,/Nothing in Drafts yet/);
 await nav(url+'inbox');
 
 const composeValues={from_address:'owner@studio.test',to:'guest@fixture.test',subject:'Draft subject',body:'Draft text'};
+{
+ const attrs={},statusEl={textContent:''},warnEl={textContent:''},filesEl={files:[],setAttribute(k,v){attrs[k]=v},removeAttribute(k){delete attrs[k]}};
+ const f=form('mail-compose',composeValues,{dataset:{mode:'new'},elements:{files:filesEl},querySelector:q=>q==='#mail-attach-status'?statusEl:q==='#mail-attach-warn'?warnEl:{...tag}});
+ sandbox.attachForm=f;
+ run('updateAttachmentSummary(attachForm)');
+ assert.equal(statusEl.textContent,'0 of 10 files selected · 0 B of 1.0 MiB');assert.equal(warnEl.textContent,'');assert.equal(attrs['aria-invalid'],undefined);
+ filesEl.files=[{name:'a.txt',size:1024},{name:'b.txt',size:512}];run('updateAttachmentSummary(attachForm)');
+ assert.equal(statusEl.textContent,'2 of 10 files selected · 1.5 KiB of 1.0 MiB');assert.equal(warnEl.textContent,'');
+ f.dataset.mode='edit';f._original={attachments:[{filename:'r1.txt',size:512},{filename:'r2.txt',size:512}]};filesEl.files=[{name:'a.txt',size:1536}];run('updateAttachmentSummary(attachForm)');
+ assert.equal(statusEl.textContent,'3 of 10 files (1 selected, 2 retained) · 2.5 KiB of 1.0 MiB');assert.equal(warnEl.textContent,'');
+ filesEl.files=Array.from({length:9},(_,i)=>({name:`f${i}.txt`,size:10}));run('updateAttachmentSummary(attachForm)');
+ assert.match(warnEl.textContent,/Exceeds limit/);assert.equal(attrs['aria-invalid'],'true');
+ await assert.rejects(()=>run('composePayload(attachForm,new FormData(attachForm),mail)'),/Use up to 10 attachments totalling 1 MiB or less\./);
+ filesEl.files=[{name:'big.bin',size:1048577}];f.dataset.mode='new';f._original=null;run('updateAttachmentSummary(attachForm)');
+ assert.match(warnEl.textContent,/Exceeds limit/);assert.equal(attrs['aria-invalid'],'true');
+ filesEl.files=[];run('updateAttachmentSummary(attachForm)');
+ assert.equal(statusEl.textContent,'0 of 10 files selected · 0 B of 1.0 MiB');assert.equal(warnEl.textContent,'');assert.equal(attrs['aria-invalid'],undefined);
+}
 await save(form('mail-compose',composeValues,{dataset:{mode:'new'}}),'draft');await nav(url+'drafts');assertCount('drafts',1,0);const draft=run('mail.rows[0].id');await act('',{mailId:draft});assert.match(html,/Draft subject/);
 const source=run('mail.detail');await save(form('mail-compose',{...composeValues,body:'Updated draft'},{_original:source,dataset:{mode:'edit'}}),'draft');assertCount('drafts',1,0);await act('',{mailId:draft});assert.match(html,/Updated draft/);await act('send-draft');await nav(url+'outbox');assert.equal(run('mail.rows.length'),1);assertCount('sent',0,0);assertNoBadge('outbox');await act('',{mailId:run('mail.rows[0].id')});assert.match(html,/Queued/);await act('cancel-send');assert.match(html,/Cancelled/);
 await nav(url+'inbox');const direct=form('mail-compose',{...composeValues,subject:'Capture me'},{dataset:{mode:'new'}});await save(direct,'send');await nav(url+'outbox');assert.equal(run('mail.rows.length'),2);assertCount('sent',0,0);assertNoBadge('outbox');
